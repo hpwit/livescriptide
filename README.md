@@ -21,6 +21,25 @@ Status, 0.1:
 - GuitionPlayer has not run on its board yet, and the IDE has no Guition
   sketch yet (it needs an on-screen keyboard).
 
+## Learning
+
+[docs/guide.md](docs/guide.md), *from Hello to Tetris*, goes step by step
+from a first HELLO to Blocks, a complete falling-blocks game: the game loop,
+the buttons, sprites, sin and cos, a map with a camera, structs for the
+player and the enemies, then the game. It also explains saving, exporting
+to a `.lsc.png` and loading it back. Each step's cart is in `carts/`:
+
+| Cart | What it shows |
+|---|---|
+| `step1.lsc` | the game loop: `init()`, `update()`, `draw()` |
+| `step2.lsc` | the buttons: `btn()`, `btnp()` |
+| `step3.lsc` | a sprite that walks, `frame()`, `sprx()` |
+| `hello.lsc` | going round with `sin()` and `cos()` |
+| `step5.lsc` | a map, flags, gravity, a camera |
+| `step5b.lsc` | the same with a `Player` and `Enemy` structs |
+| `blocks.lsc` | Blocks, a falling-blocks game in 320 lines |
+| `fern.lsc`, `fern.lsc.png` | Fern Dash, a platform game |
+
 ## The IDE
 
 `LiveScriptIDE.h` adds the editors, drawn on the console's own screen:

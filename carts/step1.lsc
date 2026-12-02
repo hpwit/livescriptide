@@ -1,0 +1,21 @@
+livescript cart 1
+title Step 1
+__code__
+// step 1: hello
+// The console calls three functions, and you write them:
+//   init()    once, when the cart starts
+//   update()  60 times a second
+//   draw()    after each update()
+void init()
+{
+}
+
+void update()
+{
+}
+
+void draw()
+{
+   cls(1);
+   text("HELLO, WORLD", 176, 116, 7);
+}

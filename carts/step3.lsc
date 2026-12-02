@@ -1,0 +1,51 @@
+livescript cart 1
+title Step 3
+__code__
+// step 3: a sprite that walks
+// Sprites 1 and 2 are drawn in the SPRITE tab: two steps of a walk.
+float x = 196;
+float y = 116;
+int face = 1;      // 1 right, -1 left
+int moving = 0;
+
+void init()
+{
+}
+
+void update()
+{
+   moving = 0;
+   if (btn(0))
+   {
+      x = x - 1;
+      face = -1;
+      moving = 1;
+   }
+   if (btn(1))
+   {
+      x = x + 1;
+      face = 1;
+      moving = 1;
+   }
+}
+
+void draw()
+{
+   cls(1);
+   // frame() counts the frames: every 8 frames, the other step
+   int s = 1;
+   if (moving)
+      s = 1 + (frame() / 8) % 2;
+   // sprx(n, x, y, w, h, flip): flip mirrors it when facing left
+   sprx(s, x, y, 1, 1, face < 0);
+   text("LEFT AND RIGHT WALK", 4, 4, 5);
+}
+__gfx__
+00000000000000000000010101010000000001010101
+0000000000000000000115151515010000011515151501
+000000000000000001150715150715010115071515071501
+000000000000000001150115150115010115011515011501
+000000000000000001151515151515010115151515151501
+0000000000000000000115151515010000011515151501
+000000000000000000011500001501000101000000000101
+000000000000000000010100000101

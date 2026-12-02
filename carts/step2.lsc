@@ -1,0 +1,43 @@
+livescript cart 1
+title Step 2
+__code__
+// step 2: the buttons move HELLO
+float x = 176;
+float y = 116;
+int colour = 7;
+
+void init()
+{
+}
+
+void update()
+{
+   // btn(n): 1 while button n is held (0 left, 1 right, 2 up, 3 down)
+   if (btn(0))
+      x = x - 2;
+   if (btn(1))
+      x = x + 2;
+   if (btn(2))
+      y = y - 2;
+   if (btn(3))
+      y = y + 2;
+   // keep it on the screen: HELLO is 20 pixels wide, 5 high
+   if (x < 0)
+      x = 0;
+   if (x > 380)
+      x = 380;
+   if (y < 0)
+      y = 0;
+   if (y > 235)
+      y = 235;
+   // btnp(n): 1 only in the frame the button went down (4 is Z)
+   if (btnp(4))
+      colour = 8 + rnd(24);
+}
+
+void draw()
+{
+   cls(1);
+   text("HELLO", x, y, colour);
+   text("ARROWS MOVE   Z CHANGES THE COLOUR", 4, 4, 5);
+}

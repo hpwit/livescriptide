@@ -1,0 +1,323 @@
+livescript cart 1
+title Blocks
+__code__
+// blocks: a board of 10 x 20 cells, 7 pieces, lines, levels
+//   left / right  move          Z  turn right     X  turn left
+//   down          drop faster   up drop at once
+
+// the board, in cells; a cell, in pixels; the board's top left corner
+// (a comment never goes on a #define's line: it would become part of it)
+#define BW 10
+#define BH 20
+#define CELL 11
+#define BX 145
+#define BY 10
+
+// the board: 0 empty, else the colour of the block there
+int board[200];
+
+// the 7 pieces x 4 turns, each a 4 x 4 grid as 16 bits (top left = bit 15)
+int shapes[28];
+int colours[7];
+
+// the piece falling: which, its turn, its place (column, row of its grid)
+int piece = 0;
+int turn = 0;
+int pcx = 3;
+int pcy = 0;
+int nextPiece = 0;
+
+int fallTimer = 0;
+int moveTimer = 0;
+int lines = 0;
+int score = 0;
+int level = 1;
+int state = 0;     // 0 title, 1 playing, 2 game over
+int flashT = 0;    // the lines just cleared flash for a moment
+
+void setShape(int p, int a, int b, int c, int d)
+{
+   shapes[p * 4] = a;
+   shapes[p * 4 + 1] = b;
+   shapes[p * 4 + 2] = c;
+   shapes[p * 4 + 3] = d;
+}
+
+// is there a block at row i, column j of piece p turned t?
+int blockAt(int p, int t, int i, int j)
+{
+   int bits = shapes[p * 4 + t];
+   return (bits >> (15 - (i * 4 + j))) & 1;
+}
+
+// can piece p, turned t, stand with its grid at column x, row y?
+int fits(int p, int t, int x, int y)
+{
+   for (int i = 0; i < 4; i++)
+   {
+      for (int j = 0; j < 4; j++)
+      {
+         if (blockAt(p, t, i, j))
+         {
+            int bx = x + j;
+            int by = y + i;
+            // out of the well: on a side, or under the floor
+            if (bx < 0 || bx >= BW || by >= BH)
+               return 0;
+            // on a block already there (rows above the well are free)
+            if (by >= 0 && board[by * BW + bx] != 0)
+               return 0;
+         }
+      }
+   }
+   return 1;
+}
+
+void newPiece()
+{
+   piece = nextPiece;
+   nextPiece = rnd(7);
+   turn = 0;
+   pcx = 3;
+   pcy = -1;
+   if (fits(piece, turn, pcx, pcy) == 0)
+      state = 2;
+}
+
+void startGame()
+{
+   for (int k = 0; k < BW * BH; k++)
+      board[k] = 0;
+   lines = 0;
+   score = 0;
+   level = 1;
+   nextPiece = rnd(7);
+   newPiece();
+   state = 1;
+}
+
+void init()
+{
+   // the pieces: I, O, T, S, Z, J, L
+   setShape(0, 0x0F00, 0x2222, 0x00F0, 0x4444);
+   setShape(1, 0x6600, 0x6600, 0x6600, 0x6600);
+   setShape(2, 0x4E00, 0x4640, 0x0E40, 0x4C40);
+   setShape(3, 0x6C00, 0x4620, 0x06C0, 0x8C40);
+   setShape(4, 0xC600, 0x2640, 0x0C60, 0x4C80);
+   setShape(5, 0x8E00, 0x6440, 0x0E20, 0x44C0);
+   setShape(6, 0x2E00, 0x4460, 0x0E80, 0xC440);
+   // a ramp of the default palette for each: from 32 on, 8 shades a row
+   colours[0] = 144;   // cyan
+   colours[1] = 64;    // yellow
+   colours[2] = 200;   // purple
+   colours[3] = 104;   // green
+   colours[4] = 32;    // red
+   colours[5] = 176;   // blue
+   colours[6] = 48;    // orange
+}
+
+// the full rows go, the rows above come down
+void clearLines()
+{
+   int found = 0;
+   for (int y = BH - 1; y >= 0; y--)
+   {
+      int full = 1;
+      for (int x = 0; x < BW; x++)
+         if (board[y * BW + x] == 0)
+            full = 0;
+      if (full)
+      {
+         for (int yy = y; yy > 0; yy--)
+            for (int x = 0; x < BW; x++)
+               board[yy * BW + x] = board[(yy - 1) * BW + x];
+         for (int x = 0; x < BW; x++)
+            board[x] = 0;
+         found++;
+         y++;   // the row that came down is looked at again
+      }
+   }
+   if (found > 0)
+   {
+      lines = lines + found;
+      // 1, 2, 3 or 4 lines at once: 100, 300, 500, 800 points
+      int points = 100;
+      if (found == 2)
+         points = 300;
+      if (found == 3)
+         points = 500;
+      if (found == 4)
+         points = 800;
+      score = score + points * level;
+      level = 1 + lines / 10;
+      flashT = 12;
+   }
+}
+
+// the piece becomes part of the board
+void lockPiece()
+{
+   for (int i = 0; i < 4; i++)
+      for (int j = 0; j < 4; j++)
+         if (blockAt(piece, turn, i, j) && pcy + i >= 0)
+            board[(pcy + i) * BW + pcx + j] = colours[piece];
+   clearLines();
+   newPiece();
+}
+
+void tryTurn(int d)
+{
+   int t = (turn + d + 4) % 4;
+   // turned, it may stand in its place, or one cell to a side (a wall kick)
+   if (fits(piece, t, pcx, pcy))
+      turn = t;
+   else if (fits(piece, t, pcx - 1, pcy))
+   {
+      turn = t;
+      pcx--;
+   }
+   else if (fits(piece, t, pcx + 1, pcy))
+   {
+      turn = t;
+      pcx++;
+   }
+}
+
+void update()
+{
+   if (flashT > 0)
+      flashT--;
+   if (state != 1)
+   {
+      if (btnp(4))
+         startGame();
+      return;
+   }
+   // left and right: one cell at once, then again every 4 frames while held
+   int dx = 0;
+   if (btn(0))
+      dx = -1;
+   if (btn(1))
+      dx = 1;
+   if (btnp(0) || btnp(1))
+      moveTimer = 10;
+   else if (dx != 0)
+   {
+      moveTimer--;
+      if (moveTimer > 0)
+         dx = 0;
+      else
+         moveTimer = 4;
+   }
+   if (dx != 0 && fits(piece, turn, pcx + dx, pcy))
+      pcx = pcx + dx;
+   if (btnp(4))
+      tryTurn(1);
+   if (btnp(5))
+      tryTurn(-1);
+   // up: straight down, and it locks
+   if (btnp(2))
+   {
+      while (fits(piece, turn, pcx, pcy + 1))
+      {
+         pcy++;
+         score = score + 2;
+      }
+      lockPiece();
+      return;
+   }
+   // falling: faster with each level, and fast while down is held
+   int wait = 36 - level * 3;
+   if (wait < 4)
+      wait = 4;
+   if (btn(3))
+      wait = 2;
+   fallTimer++;
+   if (fallTimer >= wait)
+   {
+      fallTimer = 0;
+      if (fits(piece, turn, pcx, pcy + 1))
+      {
+         pcy++;
+         if (btn(3))
+            score = score + 1;
+      }
+      else
+         lockPiece();
+   }
+}
+
+// a block: its colour, lighter on the top and left, darker below and right
+void block(int x, int y, int c)
+{
+   rectfill(x, y, x + CELL - 2, y + CELL - 2, c + 4);
+   rectfill(x, y, x + CELL - 2, y, c + 6);
+   rectfill(x, y, x, y + CELL - 2, c + 6);
+   rectfill(x, y + CELL - 2, x + CELL - 2, y + CELL - 2, c + 1);
+   rectfill(x + CELL - 2, y, x + CELL - 2, y + CELL - 2, c + 1);
+}
+
+void drawPiece(int p, int t, int x, int y)
+{
+   for (int i = 0; i < 4; i++)
+      for (int j = 0; j < 4; j++)
+         if (blockAt(p, t, i, j))
+            block(x + j * CELL, y + i * CELL, colours[p]);
+}
+
+void draw()
+{
+   cls(1);
+   // the well
+   rect(BX - 2, BY - 2, BX + BW * CELL, BY + BH * CELL, 4);
+   rectfill(BX - 1, BY - 1, BX + BW * CELL - 1, BY + BH * CELL - 1, 0);
+   for (int y = 0; y < BH; y++)
+      for (int x = 0; x < BW; x++)
+      {
+         int c = board[y * BW + x];
+         if (c != 0)
+            block(BX + x * CELL, BY + y * CELL, c);
+      }
+   if (state == 1)
+   {
+      // where it would land: a ghost
+      int gy = pcy;
+      while (fits(piece, turn, pcx, gy + 1))
+         gy++;
+      for (int i = 0; i < 4; i++)
+         for (int j = 0; j < 4; j++)
+            if (blockAt(piece, turn, i, j) && gy + i >= 0)
+               rect(BX + (pcx + j) * CELL, BY + (gy + i) * CELL, BX + (pcx + j) * CELL + CELL - 2, BY + (gy + i) * CELL + CELL - 2, 3);
+      // the piece (its rows above the well are not drawn)
+      clip(BX, BY, BX + BW * CELL - 1, BY + BH * CELL - 1);
+      drawPiece(piece, turn, BX + pcx * CELL, BY + pcy * CELL);
+      clip(0, 0, 399, 239);
+   }
+   if (flashT > 0 && (flashT & 2))
+      rect(BX - 2, BY - 2, BX + BW * CELL, BY + BH * CELL, 7);
+   // the panel on the right
+   text("NEXT", 280, 12, 5);
+   drawPiece(nextPiece, 0, 280, 22);
+   text("SCORE", 280, 80, 5);
+   textn(score, 280, 90, 7);
+   text("LINES", 280, 110, 5);
+   textn(lines, 280, 120, 7);
+   text("LEVEL", 280, 140, 5);
+   textn(level, 280, 150, 7);
+   text("ARROWS MOVE", 12, 12, 5);
+   text("Z X TURN", 12, 22, 5);
+   text("DOWN FASTER", 12, 32, 5);
+   text("UP DROPS", 12, 42, 5);
+   if (state == 0)
+   {
+      textbig("BLOCKS", BX + 19, 90, 7, 3);
+      text("PRESS Z", BX + 41, 130, 17);
+   }
+   if (state == 2)
+   {
+      rectfill(BX + 4, 92, BX + BW * CELL - 6, 140, 1);
+      textbig("GAME", BX + 31, 98, 11, 3);
+      textbig("OVER", BX + 31, 116, 11, 3);
+      text("Z: AGAIN", BX + 39, 134, 6);
+   }
+}
