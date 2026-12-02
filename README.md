@@ -25,7 +25,10 @@ Status, 0.1:
 
 `LiveScriptIDE.h` adds the editors, drawn on the console's own screen:
 
-- **CODE:** syntax colours, lowercase letters, Shift+arrows to select, copy /
+- **CODE:** completion with Tab (the built-ins, the keywords, the cart's
+  own functions, variables and `#define`s), the parameters of the call the
+  cursor is in shown in the status bar (as SolarOS's editor), syntax
+  colours, lowercase letters, Shift+arrows to select, copy /
   cut / paste, undo, find, go to a line, auto-indent. A compile error puts
   the cursor on its line, in red, until the line changes.
 - **SPRITE:** the 256x256 sheet at 8x8 or 16x16: pencil, fill, line,
@@ -58,6 +61,7 @@ letter without a symbol:
 | Ctrl+T, Shift+Ctrl+T | next / previous tab (F1-F7 too, when there are F keys) |
 | Escape | the shell and back; stops a game |
 | Ctrl+C, X, V | copy, cut, paste (a line when nothing is selected) |
+| Tab, Shift+Tab | complete the name before the cursor (again: the next / previous match); with nothing to complete, indent / unindent |
 | Ctrl+E | select all the code |
 | Ctrl+D | the line twice |
 | Ctrl+F, Ctrl+N, Ctrl+G | find, find the next, go to a line |

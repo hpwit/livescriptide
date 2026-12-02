@@ -11,7 +11,7 @@
 //   Ctrl+R (or Ctrl+A) run    Ctrl+B check    Ctrl+S save    Ctrl+Z undo
 //   Ctrl+T next tab           Escape: the shell, or stops the game
 //   Ctrl+W the screen doubled, or a 400x240 window at 1:1 (as SolarOS)
-//   code: Ctrl+E select all, Ctrl+C X V copy cut paste, Ctrl+D duplicate a line, Ctrl+F find,
+//   code: Tab completes a name (Tab again: the next one), Ctrl+E select all, Ctrl+C X V copy cut paste, Ctrl+D duplicate a line, Ctrl+F find,
 //         Ctrl+N find next, Ctrl+G go to a line, Shift+arrows select,
 //         Ctrl+Up / Down a page, Tab / Shift+Tab indent
 //   games: arrows, Z / C / Space = O, X = X

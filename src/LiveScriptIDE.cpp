@@ -334,6 +334,11 @@ char promptText[64] = "";
 char findText[64] = "";
 int errLine = 0;           // a compile error's line (1-based), red until the text changes
 char errText[100] = "";   // its message, in the status bar meanwhile
+// the parameters of a function just completed, shown in grey after the
+// cursor until the text changes or the cursor moves (as SolarOS's editor)
+int ghostPos = -1;
+char ghostText[100] = "";
+int textVersion = 0;        // counts the changes, for the symbols of the cart
 
 void status(const char *left, const char *right)
 {
@@ -435,6 +440,8 @@ void replaceRange(int a, int b, const char *t, int n)
    reindex();
    dirty = true;
    errLine = 0;
+   ghostPos = -1;
+   textVersion++;
 }
 
 // undo of the code: copies of the whole text (typing in a row is one step)
@@ -848,6 +855,412 @@ void codeMove(int x, int y, int)
    anchor = keep;
 }
 
+
+// ---------- completion: the built-ins, the keywords, the cart's own names ----------
+struct Sig
+{
+   const char *name, *params, *what;
+};
+// params NULL: not a function
+const Sig BUILTIN_SIGS[] = {
+    {"cls", "c", "clear the screen to colour c"},
+    {"pset", "x, y, c", "one pixel"},
+    {"pget", "x, y", "the colour of a pixel"},
+    {"rectfill", "x0, y0, x1, y1, c", "a filled box, corners included"},
+    {"rect", "x0, y0, x1, y1, c", "a box's outline"},
+    {"circfill", "x, y, r, c", "a filled circle"},
+    {"line", "x0, y0, x1, y1, c", "a line"},
+    {"spr", "n, x, y", "sprite n, colour 0 transparent"},
+    {"sprx", "n, x, y, w, h, flip", "w x h sprites, mirrored when flip"},
+    {"map", "cx, cy, sx, sy, cw, ch", "map cells from (cx, cy), drawn at (sx, sy)"},
+    {"mget", "x, y", "the tile in a map cell"},
+    {"mset", "x, y, n", "put tile n in a map cell"},
+    {"fget", "n", "the 8 flags of sprite n"},
+    {"fset", "n, f", "set the flags of sprite n"},
+    {"camera", "x, y", "shift everything drawn after it"},
+    {"clip", "x0, y0, x1, y1", "draw only inside this box"},
+    {"text", "s, x, y, c", "words, 4 pixels a letter"},
+    {"textbig", "s, x, y, c, k", "words, k times bigger"},
+    {"textn", "n, x, y, c", "a number"},
+    {"btn", "b", "1 while button b is held: 0 L, 1 R, 2 U, 3 D, 4 O, 5 X"},
+    {"btnp", "b", "1 in the frame button b went down"},
+    {"rnd", "n", "a whole number from 0 to n - 1"},
+    {"setpal", "i, rgb", "colour i becomes 0xRRGGBB"},
+    {"frame", "", "the frames since the cart started"},
+    {"sin", "a", "the sine of a, in radians"},
+    {"cos", "a", "the cosine of a, in radians"},
+    {"atan2", "y, x", "the angle of (x, y), in radians"},
+    {"sqrt", "v", "the square root of v"},
+};
+const int N_BUILTIN_SIGS = sizeof(BUILTIN_SIGS) / sizeof(BUILTIN_SIGS[0]);
+
+// the cart's own functions, variables and #defines, found in its code
+struct CartSym
+{
+   char name[32];
+   char params[80];
+   bool function;
+};
+CartSym *cartSyms;
+int nCartSyms = 0, cartSymsVersion = -1;
+const int MAX_CART_SYMS = 400;
+
+bool isTypeWord(const char *s, int n)
+{
+   static const char *types[] = {"void", "int", "float", "bool", "char", "uint8_t", "uint16_t", "uint32_t",
+                                 "int8_t", "int16_t", "int32_t", "unsigned", "const", "static"};
+   for (auto t : types)
+      if ((int)strlen(t) == n && !memcmp(t, s, n))
+         return true;
+   return false;
+}
+
+void addCartSym(const char *name, int n, const char *params, int pn, bool function)
+{
+   if (n <= 0 || n >= 32 || nCartSyms >= MAX_CART_SYMS)
+      return;
+   for (int k = 0; k < nCartSyms; k++)
+      if ((int)strlen(cartSyms[k].name) == n && !memcmp(cartSyms[k].name, name, n))
+         return;
+   CartSym &c = cartSyms[nCartSyms++];
+   memcpy(c.name, name, n);
+   c.name[n] = 0;
+   if (pn > (int)sizeof(c.params) - 1)
+      pn = sizeof(c.params) - 1;
+   memcpy(c.params, params ? params : "", pn > 0 ? pn : 0);
+   c.params[pn > 0 ? pn : 0] = 0;
+   c.function = function;
+}
+
+// the names declared outside the functions: "type name(...)" is a
+// function, "type name ..." a variable, "#define NAME" a constant
+void scanCartSyms()
+{
+   if (cartSymsVersion == textVersion && cartSyms)
+      return;
+   if (!cartSyms)
+      cartSyms = (CartSym *)psram(MAX_CART_SYMS * sizeof(CartSym));
+   if (!cartSyms)
+      return;
+   nCartSyms = 0;
+   cartSymsVersion = textVersion;
+   int depth = 0;
+   bool inBlock = false;
+   for (int l = 0; l < nLines; l++)
+   {
+      const char *t = buf + lineStart[l], *e = buf + lineEnd(l);
+      const char *p = t;
+      while (p < e && (*p == ' ' || *p == '\t'))
+         p++;
+      if (depth == 0 && !inBlock)
+      {
+         if (e - p > 8 && !memcmp(p, "#define ", 8))
+         {
+            const char *a = p + 8;
+            while (a < e && *a == ' ')
+               a++;
+            const char *b = a;
+            while (b < e && identChar(*b))
+               b++;
+            addCartSym(a, b - a, nullptr, 0, false);
+         }
+         else
+         {
+            // type words, then the name
+            const char *q = p, *name = nullptr;
+            int nameLen = 0;
+            bool typed = false;
+            while (q < e)
+            {
+               const char *w = q;
+               while (q < e && identChar(*q))
+                  q++;
+               if (q == w)
+                  break;
+               if (isTypeWord(w, q - w))
+                  typed = true;
+               else
+               {
+                  name = w;
+                  nameLen = q - w;
+                  break;
+               }
+               while (q < e && (*q == ' ' || *q == '*'))
+                  q++;
+            }
+            if (typed && name)
+            {
+               while (q < e && *q == ' ')
+                  q++;
+               if (q < e && *q == '(')
+               {
+                  const char *c = q + 1, *d = c;
+                  while (d < e && *d != ')')
+                     d++;
+                  addCartSym(name, nameLen, c, d - c, true);
+               }
+               else
+                  addCartSym(name, nameLen, nullptr, 0, false);
+            }
+         }
+      }
+      // the depth of braces at the end of the line (strings and comments left out)
+      for (const char *c = t; c < e; c++)
+      {
+         if (inBlock)
+         {
+            if (*c == '*' && c + 1 < e && c[1] == '/')
+            {
+               inBlock = false;
+               c++;
+            }
+            continue;
+         }
+         if (*c == '/' && c + 1 < e && c[1] == '/')
+            break;
+         if (*c == '/' && c + 1 < e && c[1] == '*')
+         {
+            inBlock = true;
+            c++;
+         }
+         else if (*c == '"' || *c == '\'')
+         {
+            char qch = *c++;
+            while (c < e && *c != qch)
+               c += *c == '\\' ? 2 : 1;
+         }
+         else if (*c == '{')
+            depth++;
+         else if (*c == '}' && depth > 0)
+            depth--;
+      }
+   }
+}
+
+// a known name: its parameters (nullptr: not a function) and what it does
+bool lookUp(const char *name, int n, const char **params, const char **what)
+{
+   for (int k = 0; k < N_BUILTIN_SIGS; k++)
+      if ((int)strlen(BUILTIN_SIGS[k].name) == n && !memcmp(BUILTIN_SIGS[k].name, name, n))
+      {
+         *params = BUILTIN_SIGS[k].params;
+         *what = BUILTIN_SIGS[k].what;
+         return true;
+      }
+   scanCartSyms();
+   for (int k = 0; k < nCartSyms; k++)
+      if ((int)strlen(cartSyms[k].name) == n && !memcmp(cartSyms[k].name, name, n))
+      {
+         *params = cartSyms[k].function ? cartSyms[k].params : nullptr;
+         *what = cartSyms[k].function ? "a function of this cart" : "declared in this cart";
+         return true;
+      }
+   return false;
+}
+
+// Tab: the matches of the word before the cursor, cycled by Tab again
+struct
+{
+   bool active;
+   int start, end;     // the word completed: [start, end) in the text
+   int index, count;
+   char prefix[32];
+   char names[64][32];   // copies: the cart's names are found again when the text changes
+} comp;
+
+void collectMatches()
+{
+   comp.count = 0;
+   int n = strlen(comp.prefix);
+   auto add = [&](const char *name) {
+      if (comp.count >= 64 || strncmp(name, comp.prefix, n) || !strcmp(name, comp.prefix))
+         return;
+      if (strlen(name) >= sizeof(comp.names[0]))
+         return;
+      for (int k = 0; k < comp.count; k++)
+         if (!strcmp(comp.names[k], name))
+            return;
+      // sorted
+      int at = comp.count;
+      while (at > 0 && strcmp(comp.names[at - 1], name) > 0)
+      {
+         strcpy(comp.names[at], comp.names[at - 1]);
+         at--;
+      }
+      strcpy(comp.names[at], name);
+      comp.count++;
+   };
+   for (int k = 0; k < N_BUILTIN_SIGS; k++)
+      add(BUILTIN_SIGS[k].name);
+   for (auto kw : KEYWORDS)
+      add(kw);
+   scanCartSyms();
+   for (int k = 0; k < nCartSyms; k++)
+      add(cartSyms[k].name);
+}
+
+// puts match comp.index in [comp.start, comp.end): the name, and "(" for a
+// function ("()" when it has no parameters, else its parameters in grey)
+void putMatch()
+{
+   const char *name = comp.names[comp.index];
+   const char *params = nullptr, *what = nullptr;
+   lookUp(name, strlen(name), &params, &what);
+   char t[64];
+   snprintf(t, sizeof(t), "%s%s", name, params ? (params[0] ? "(" : "()") : "");
+   int n = strlen(t);
+   replaceRange(comp.start, comp.end, t, n);
+   cur = comp.start + n;
+   anchor = -1;
+   comp.end = cur;
+   if (params && params[0])
+   {
+      ghostPos = cur;
+      snprintf(ghostText, sizeof(ghostText), "%s)", params);
+   }
+}
+
+// Tab with no selection: completes, cycles; false when there is nothing to
+// complete (then Tab indents)
+bool complete(bool back)
+{
+   if (comp.active && cur == comp.end && comp.count > 0)
+   {
+      comp.index = (comp.index + (back ? comp.count - 1 : 1)) % comp.count;
+      putMatch();
+      return true;
+   }
+   int a = cur;
+   while (a > 0 && identChar(buf[a - 1]))
+      a--;
+   int n = cur - a;
+   if (n == 0 || n >= (int)sizeof(comp.prefix) || (buf[a] >= '0' && buf[a] <= '9'))
+      return false;
+   memcpy(comp.prefix, buf + a, n);
+   comp.prefix[n] = 0;
+   collectMatches();
+   if (!comp.count)
+   {
+      flash("NOTHING STARTS WITH %s", comp.prefix);
+      return true;
+   }
+   comp.active = true;
+   comp.start = a;
+   comp.end = cur;
+   comp.index = back ? comp.count - 1 : 0;
+   pushCodeUndo(E_OTHER);
+   putMatch();
+   return true;
+}
+
+// "(" typed after a known function: its parameters in grey
+void parenTyped()
+{
+   int b = cur - 1, a = b;
+   while (a > 0 && identChar(buf[a - 1]))
+      a--;
+   const char *params, *what;
+   if (a < b && lookUp(buf + a, b - a, &params, &what) && params && params[0] && cur == lineEnd(lineOf(cur)))
+   {
+      ghostPos = cur;
+      snprintf(ghostText, sizeof(ghostText), "%s)", params);
+   }
+}
+
+// the call the cursor is in: its name, and which parameter (0 the first)
+bool callAt(int pos, int *nameStart, int *nameLen, int *arg)
+{
+   int depth = 0, commas = 0, limit = pos - 400;
+   for (int p = pos - 1; p >= 0 && p > limit; p--)
+   {
+      char c = buf[p];
+      if (c == ')')
+         depth++;
+      else if (c == '(')
+      {
+         if (depth == 0)
+         {
+            int b = p;
+            while (b > 0 && buf[b - 1] == ' ')
+               b--;
+            int a = b;
+            while (a > 0 && identChar(buf[a - 1]))
+               a--;
+            if (a == b)
+               return false;
+            *nameStart = a;
+            *nameLen = b - a;
+            *arg = commas;
+            return true;
+         }
+         depth--;
+      }
+      else if (c == ',' && depth == 0)
+         commas++;
+      else if (c == ';' || c == '{' || c == '}')
+         return false;
+   }
+   return false;
+}
+
+// the status bar showing a call: name(a, b, c), the parameter being typed
+// in white, then what the function does
+bool callStatus()
+{
+   if (promptKind != P_NONE || millis() < msgUntil || errLine)
+      return false;
+   int ns, nl, arg;
+   const char *params, *what;
+   if (comp.active && cur == comp.end && comp.count)
+   {
+      const char *nm = comp.names[comp.index];
+      if (!lookUp(nm, strlen(nm), &params, &what))
+         params = nullptr, what = "";
+      ns = -1;
+      nl = 0;
+      arg = -1;
+      uFill(0, 232, W - 1, 239, 2);
+      int x = textL(nm, 3, 234, U(7));
+      if (params)
+      {
+         x = uText("(", x, 234, 5);
+         x = textL(params, x, 234, U(5));
+         x = uText(")", x, 234, 5);
+      }
+      char n[16];
+      snprintf(n, sizeof(n), "  [%d/%d]", comp.index + 1, comp.count);
+      x = uText(n, x, 234, 4);
+      uText("TAB: NEXT", W - 3 - tw("TAB: NEXT"), 234, 4);
+      return true;
+   }
+   if (!callAt(cur, &ns, &nl, &arg) || !lookUp(buf + ns, nl, &params, &what) || !params)
+      return false;
+   uFill(0, 232, W - 1, 239, 2);
+   char name[32];
+   snprintf(name, sizeof(name), "%.*s", nl < 31 ? nl : 31, buf + ns);
+   int x = textL(name, 3, 234, U(5));
+   x = uText("(", x, 234, 5);
+   // the parameters, one by one, the current one bright
+   const char *p = params;
+   for (int k = 0; *p; k++)
+   {
+      const char *e = strchr(p, ',');
+      int n = e ? e - p : strlen(p);
+      char one[48];
+      snprintf(one, sizeof(one), "%.*s", n < 47 ? n : 47, p);
+      x = textL(one, x, 234, U(k == arg ? 17 : 5));
+      if (!e)
+         break;
+      x = uText(",", x, 234, 5);
+      p = e + 1;
+   }
+   x = uText(")", x, 234, 5);
+   x += 8;
+   if (x < W - 40)
+      textL(what, x, 234, U(4));
+   return true;
+}
+
 void codeView()
 {
    uFill(0, 10, W - 1, 231, 1);
@@ -893,6 +1306,13 @@ void codeView()
       // the selection goes on past the end of the line
       if (a >= 0 && s + n >= a && s + n < b && n - leftCol < COLS && n >= leftCol)
          uFill(20 + (n - leftCol) * 4 - 1, y - 1, 20 + (n - leftCol) * 4 + 2, y + 4, 27);
+      if (l == cl && ghostPos == cur && cur == s + n && promptKind == P_NONE)
+      {
+         // the parameters of the function just completed, in grey
+         int x = 20 + (col - leftCol) * 4;
+         for (const char *g = ghostText; *g && x < W - 4; g++, x += 4)
+            glyphL((uint8_t)*g, x, y, U(3));
+      }
       if (l == cl && cursorOn && promptKind == P_NONE)
       {
          int x = 20 + (col - leftCol) * 4;
@@ -904,12 +1324,15 @@ void codeView()
    hit(17, 10, W - 1, 231, codeDown, codeMove);
    char left[64];
    snprintf(left, sizeof(left), "LINE %d/%d  COL %d  %d BYTES", cl + 1, nLines, col + 1, len);
-   status(left, "^R RUN  ^S SAVE  ^F FIND  ESC SHELL");
+   if (!callStatus())
+      status(left, "^R RUN  ^S SAVE  TAB COMPLETES  ESC SHELL");
 }
 
 void codeKey(uint8_t code, char ch, uint8_t mods)
 {
    bool shift = mods & KMOD_SHIFT, ctrl = mods & KMOD_CTRL;
+   if (code != KEY_TAB)
+      comp.active = false;
    int l = lineOf(cur), col = cur - lineStart[l];
    if (code != KEY_UP && code != KEY_DOWN && code != KEY_PAGEUP && code != KEY_PAGEDOWN)
       wantCol = -1;
@@ -1070,6 +1493,10 @@ void codeKey(uint8_t code, char ch, uint8_t mods)
          replaceRange(cur, cur + 1, "", 0);
       return;
    case KEY_TAB:
+      // a word before the cursor: completed (Tab again: the next match,
+      // Shift+Tab the one before); otherwise an indent
+      if (!hasSel() && complete(shift))
+         return;
       if (shift || hasSel())
          indentLines(shift ? -1 : 1);
       else
@@ -1115,6 +1542,8 @@ void codeKey(uint8_t code, char ch, uint8_t mods)
       }
       insertText(&ch, 1);
       lastEditPos = cur;
+      if (ch == '(')
+         parenTyped();
    }
 }
 
