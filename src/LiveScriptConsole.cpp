@@ -149,7 +149,7 @@ static void rectS(int x0, int y0, int x1, int y1, int c)
       memset(scr + y * W + x0, c, x1 - x0 + 1);
 }
 
-static void sprS(int n, int x, int y, bool flip)
+static void sprS(int n, int x, int y, bool flip, bool opaque = false)
 {
    n &= SPRITES - 1;
    if (x <= clx0 - 8 || x >= clx1 || y <= cly0 - 8 || y >= cly1)
@@ -163,7 +163,7 @@ static void sprS(int n, int x, int y, bool flip)
          for (int i = 0; i < 8; i++)
          {
             uint8_t c = src[flip ? 7 - i : i];
-            if (c)
+            if (c || opaque)
                dst[i] = c;
          }
       return;
@@ -172,7 +172,7 @@ static void sprS(int n, int x, int y, bool flip)
       for (int i = 0; i < 8; i++)
       {
          uint8_t c = src[flip ? 7 - i : i];
-         if (c)
+         if (c || opaque)
             psetS(x + i, y + j, c);
       }
 }
@@ -334,6 +334,10 @@ static int b_rnd(int n)
 }
 static void b_setpal(int i, int rgb) { setPalette(i, (uint32_t)rgb); }
 static int b_frame() { return (int)console.frames(); }
+static float b_sin(float a) { return sinf(a); }
+static float b_cos(float a) { return cosf(a); }
+static float b_atan2(float y, float x) { return atan2f(y, x); }
+static float b_sqrt(float v) { return v > 0 ? sqrtf(v) : 0; }
 
 static const struct
 {
@@ -364,6 +368,10 @@ static const struct
     {"int", "rnd", "int", (void *)b_rnd},
     {"void", "setpal", "int,int", (void *)b_setpal},
     {"int", "frame", "", (void *)b_frame},
+    {"float", "sin", "float", (void *)b_sin},
+    {"float", "cos", "float", (void *)b_cos},
+    {"float", "atan2", "float,float", (void *)b_atan2},
+    {"float", "sqrt", "float", (void *)b_sqrt},
 };
 
 // ---------- the .lsc text format ----------
@@ -786,8 +794,10 @@ public:
    }
 };
 
-size_t Console::writePng(Print &out)
+size_t Console::writePng(Print &out, const uint8_t *picture, const uint32_t *palette)
 {
+   const uint8_t *pix = picture ? picture : scr;
+   const uint32_t *pl = palette ? palette : pal24;
    static const uint8_t SIG[8] = {137, 'P', 'N', 'G', 13, 10, 26, 10};
    size_t n = out.write(SIG, 8);
    {
@@ -802,7 +812,7 @@ size_t Console::writePng(Print &out)
       ChunkWriter c(out, "PLTE", 768);
       for (int i = 0; i < 256; i++)
       {
-         uint8_t rgb[3] = {(uint8_t)(pal24[i] >> 16), (uint8_t)(pal24[i] >> 8), (uint8_t)pal24[i]};
+         uint8_t rgb[3] = {(uint8_t)(pl[i] >> 16), (uint8_t)(pl[i] >> 8), (uint8_t)pl[i]};
          c.put(rgb, 3);
       }
       n += c.end();
@@ -836,7 +846,7 @@ size_t Console::writePng(Print &out)
             uint32_t m = (uint32_t)(W - x);
             if (m > left)
                m = left;
-            const uint8_t *row = scr + y * W + x;
+            const uint8_t *row = pix + y * W + x;
             c.put(row, m);
             for (uint32_t i = 0; i < m; i++)
             {
@@ -1170,5 +1180,96 @@ bool Console::tick()
    present();
    return true;
 }
+
+// ---------- for an editor ----------
+Console::CartData Console::data()
+{
+   CartData d = {sheet, flagsAsLoaded, mapAsLoaded, mapW, mapH, palAsLoaded};
+   return d;
+}
+
+void Console::dataChanged()
+{
+   if (!exec)
+      resetCartState();
+}
+
+const uint32_t *Console::palette24() const { return pal24; }
+const uint16_t *Console::palette565() const { return pal565; }
+const char *Console::codeText() const { return code; }
+
+bool Console::setCode(const char *text, size_t len)
+{
+   if (!len)
+      len = strlen(text);
+   char *c = (char *)bigAlloc(len + 1, false);
+   if (!c)
+      return false;
+   memcpy(c, text, len);
+   c[len] = 0;
+   free(code);
+   code = c;
+   return true;
+}
+
+void Console::setTitle(const char *t)
+{
+   snprintf(cartTitle, sizeof(cartTitle), "%s", t ? t : "");
+}
+
+bool Console::resizeMap(int w, int h)
+{
+   if (w < 1 || h < 1 || w > SHEET || w * h > MAP_MAX_CELLS)
+      return false;
+   uint16_t *m = (uint16_t *)bigAlloc(w * h * 2, false);
+   uint16_t *ml = (uint16_t *)bigAlloc(w * h * 2, false);
+   if (!m || !ml)
+   {
+      free(m);
+      free(ml);
+      return false;
+   }
+   memset(ml, 0, w * h * 2);
+   for (int y = 0; y < h && y < mapH; y++)
+      for (int x = 0; x < w && x < mapW; x++)
+         ml[y * w + x] = mapAsLoaded[y * mapW + x];
+   stop();
+   free(map);
+   free(mapAsLoaded);
+   map = m;
+   mapAsLoaded = ml;
+   mapW = w;
+   mapH = h;
+   resetCartState();
+   return true;
+}
+
+namespace gfx
+{
+void clip(int x0, int y0, int x1, int y1)
+{
+   clx0 = x0 < 0 ? 0 : x0;
+   cly0 = y0 < 0 ? 0 : y0;
+   clx1 = x1 > W ? W : x1;
+   cly1 = y1 > H ? H : y1;
+}
+void noClip() { clip(0, 0, W, H); }
+void pset(int x, int y, int c) { psetS(x, y, c); }
+void rectfill(int x0, int y0, int x1, int y1, int c) { rectS(x0, y0, x1, y1, c); }
+void rect(int x0, int y0, int x1, int y1, int c)
+{
+   rectS(x0, y0, x1, y0, c);
+   rectS(x0, y1, x1, y1, c);
+   rectS(x0, y0, x0, y1, c);
+   rectS(x1, y0, x1, y1, c);
+}
+void glyph(int ch, int x, int y, int c, int scale) { glyphS(ch, x, y, c, scale); }
+int text(const char *t, int x, int y, int c, int scale)
+{
+   textS(t, x, y, c, scale);
+   return x + (int)strlen(t) * 4 * scale;
+}
+void spr(int n, int x, int y, bool opaque, bool flip) { sprS(n, x, y, flip, opaque); }
+} // namespace gfx
 
 } // namespace lsc

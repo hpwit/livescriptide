@@ -1,0 +1,70 @@
+livescript cart 1
+title Hello
+__code__
+// hello: the game loop, in three functions
+//
+// You do not write the loop: the console runs it, as PICO-8 does with
+// _init(), _update() and _draw(). It calls:
+//   init()    once, when the cart starts
+//   update()  60 times a second: read the buttons, move things
+//   draw()    after each update(): clear the screen and draw it all again
+//
+// Try it: Ctrl+R runs, the arrows move HELLO, Z turns the sprite the other
+// way, Escape comes back here. Change a number and run again.
+
+// where HELLO is (its top left corner)
+float tx = 180;
+float ty = 115;
+
+// the sprite goes round HELLO: its angle, and how much it turns a frame
+float angle = 0;
+float turn = 0.05;
+
+void init()
+{
+   // nothing to prepare: the variables already have their first values
+}
+
+void update()
+{
+   // the arrows: btn(n) is 1 while button n is held
+   if (btn(0))
+      tx = tx - 2;
+   if (btn(1))
+      tx = tx + 2;
+   if (btn(2))
+      ty = ty - 2;
+   if (btn(3))
+      ty = ty + 2;
+   // Z: btnp(4) is 1 only in the frame it was pressed
+   if (btnp(4))
+      turn = 0 - turn;
+   angle = angle + turn;   // 0.05 a frame: a turn in about 2 seconds
+}
+
+void draw()
+{
+   cls(1);
+   text("ARROWS MOVE HELLO   Z TURNS THE OTHER WAY", 4, 4, 6);
+   textbig("HELLO", tx, ty, 11, 2);
+   // the middle of HELLO: 5 letters of 8 pixels, 10 pixels high
+   float cx = tx + 20;
+   float cy = ty + 5;
+   // round it at 40 pixels: cos() and sin() take the angle in radians
+   float sx = cx + cos(angle) * 40 - 4;
+   float sy = cy + sin(angle) * 40 - 4;
+   // sprites 1 and 2 in turn, 8 frames each: it bounces
+   int f = 1 + (frame() / 8) % 2;
+   spr(f, sx, sy);
+   text("FRAME", 4, 230, 5);
+   textn(frame(), 28, 230, 5);
+}
+__gfx__
+000000000000000000001010101000000000000000000000
+000000000000000000101111111110000000101010100000
+000000000000000010111107111111100010111111111000
+000000000000000010111111111111101011110711111110
+000000000000000010111111111111101011111111111110
+000000000000000010111111111111100010111111111000
+000000000000000000101111111110000000101010100000
+000000000000000000001010101000000000000000000000

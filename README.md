@@ -13,12 +13,69 @@ compiled to Xtensa machine code on the board by
   then `update()` and `draw()` 60 times a second.
 
 Status, 0.1:
-- The runtime, the cart formats and the two players are written.
-- The runtime runs Fern Dash in QEMU (see Tests) and on the MaTouch 7"
-  (MatouchPlayer: 60 fps, about 4 ms of update + draw a frame). The keyboard
-  there is untested since the USB host port fix (see Players).
-- GuitionPlayer has not run on its board yet.
-- There is no editor yet: carts are made on a computer.
+- The runtime, the cart formats, the IDE and the two players are written.
+- On the MaTouch 7": MatouchIDE edits, compiles and plays carts (Fern Dash
+  compiles in about 8 s, then runs at 60 fps with about 4 ms of update + draw
+  a frame). MatouchPlayer plays them, with the USB keyboard.
+- The runtime runs Fern Dash in QEMU too (see Tests).
+- GuitionPlayer has not run on its board yet, and the IDE has no Guition
+  sketch yet (it needs an on-screen keyboard).
+
+## The IDE
+
+`LiveScriptIDE.h` adds the editors, drawn on the console's own screen:
+
+- **CODE:** syntax colours, lowercase letters, Shift+arrows to select, copy /
+  cut / paste, undo, find, go to a line, auto-indent. A compile error puts
+  the cursor on its line, in red, until the line changes.
+- **SPRITE:** the 256x256 sheet at 8x8 or 16x16: pencil, fill, line,
+  rectangle, oval, picker, flips, copy / paste, the 8 flags of each sprite.
+- **MAP:** draw, fill and pick tiles; the arrows scroll.
+- **PAL:** the 256 colours as R, G, B sliders; a ramp from a colour; palette
+  cycling to preview.
+- **SFX, MUSIC:** planned (no sound yet).
+- **SHELL:** `load`, `save`, `export` (a `.lsc.png` of the last frame
+  played), `new`, `ls`, `rm`, `title`, `mapsize`, `info`.
+
+`carts/hello.lsc` is the game loop in a few lines: HELLO moved with the
+arrows, a sprite going round it. The IDE puts it in `/carts` when it is not
+there, and `new NAME` starts from it.
+
+A key held down repeats (after 0.4 s, about 20 times a second). Ctrl+R compiles and plays the cart; Escape stops it, and its map, flags and
+palette are back as they were. Code that did not change since the last run
+starts at once. The touch screen works as a mouse.
+
+`examples/MatouchIDE` is the MaTouch 7" sketch. Its keyboard has no F keys,
+and Ctrl is its symbol key (Ctrl+I is `+`), so the shortcuts are Ctrl and a
+letter without a symbol:
+
+| | |
+|---|---|
+| Ctrl+R or Ctrl+A | run |
+| Ctrl+B | check the code (no compiling, under a second) |
+| Ctrl+S | save |
+| Ctrl+Z | undo (in each editor) |
+| Ctrl+T, Shift+Ctrl+T | next / previous tab (F1-F7 too, when there are F keys) |
+| Escape | the shell and back; stops a game |
+| Ctrl+C, X, V | copy, cut, paste (a line when nothing is selected) |
+| Ctrl+D | the line twice |
+| Ctrl+F, Ctrl+N, Ctrl+G | find, find the next, go to a line |
+| Ctrl+Up / Down, Ctrl+Left / Right | a page; a word |
+| Ctrl+W | the screen doubled, or a 400x240 window at 1:1 (also `screen 1` / `screen 2`) |
+
+The window is SolarOS's `setResolution(W400x240)`: the 400x240 screen in the
+middle of the panel, each pixel once, black around it. It is `pixel_size` 7
+in the modified Bus_RGB driver (the same frame buffer as `pixel_size` 2, so
+`present()` does not change; the driver only reads PSRAM for the 240 lines of
+the window). The choice is kept in `/carts/.screen`.
+
+It needs `hid_keyboard_modifier` in ESP32_USB_Host_HID's `keyboard.h` (the
+modifier byte of the key being reported, for Ctrl and Shift): one variable
+and one line in `key_event_callback()`, see the comment in the sketch.
+
+The sketch also answers on the serial port, for tests and screenshots:
+`t TEXT` types, `k CODE [MODS]` presses a key, `p X Y` taps, and `shot`
+prints the screen as a `.lsc.png` in base64.
 
 ## Carts
 
@@ -80,6 +137,7 @@ Without `--label`, the picture is a title card made from the cart's title.
 | `rnd(n)` | 0 to n-1 |
 | `setpal(i, 0xRRGGBB)` | change a palette colour |
 | `frame()` | frames since the cart started |
+| `sin(a)`, `cos(a)`, `atan2(y, x)`, `sqrt(v)` | floats; angles in radians |
 
 Floats passed to these are truncated to ints. Stopping or restarting the cart
 restores its map, flags and palette to their loaded state.

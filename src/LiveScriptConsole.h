@@ -92,7 +92,33 @@ public:
    // palette before the code changed them).
    size_t writeText(Print &out);
    // The cart as a .lsc.png picture: the current screen, the cart inside.
-   size_t writePng(Print &out);
+   // An editor gives its own picture (W x H indices) and palette (0xRRGGBB),
+   // e.g. the last frame of a game it stopped.
+   size_t writePng(Print &out, const uint8_t *picture = nullptr, const uint32_t *palette = nullptr);
+
+   // ---------- for an editor: the cart's data, while it is not running ----------
+   // The data as loaded (what writeText() saves and what stop() puts back).
+   // After changing it, call dataChanged(): the live copies follow.
+   struct CartData
+   {
+      uint8_t *sheet;    // SHEET x SHEET palette indices
+      uint8_t *flags;    // SPRITES flag bytes
+      uint16_t *map;     // mapW x mapH tile numbers
+      int mapW, mapH;
+      uint32_t *pal;     // 256 colours 0xRRGGBB
+   };
+   CartData data();
+   void dataChanged();
+   // the palette as shown now: 0xRRGGBB and RGB565
+   const uint32_t *palette24() const;
+   const uint16_t *palette565() const;
+   // the cart's code (NUL-terminated, owned by the console), replaced by a copy
+   const char *codeText() const;
+   bool setCode(const char *text, size_t len = 0);
+   void setTitle(const char *title);
+   // a new map size (cells kept where both maps have them); at most
+   // MAP_MAX_CELLS cells, 256 wide
+   bool resizeMap(int w, int h);
 
    const char *title() const { return cartTitle; }
    const char *error() const { return errorText; }
@@ -121,4 +147,21 @@ private:
 };
 
 extern Console console;
+
+// The console's drawing, in screen pixels (no camera), for an editor drawing
+// its own screens into console.screen(). The clip box is [x0, x1) x [y0, y1).
+namespace gfx
+{
+void clip(int x0, int y0, int x1, int y1);
+void noClip();
+void pset(int x, int y, int c);
+void rectfill(int x0, int y0, int x1, int y1, int c);   // corners included
+void rect(int x0, int y0, int x1, int y1, int c);
+// the 3x5 font: a character 4 pixels wide (times scale); lowercase letters
+// are drawn as capitals
+void glyph(int ch, int x, int y, int c, int scale = 1);
+int text(const char *t, int x, int y, int c, int scale = 1);   // x after it
+// sprite n from the sheet; colour 0 transparent unless opaque
+void spr(int n, int x, int y, bool opaque = false, bool flip = false);
+} // namespace gfx
 } // namespace lsc
