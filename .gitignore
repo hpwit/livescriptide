@@ -1,0 +1,3 @@
+examples/*/build/
+*.bin
+__pycache__/

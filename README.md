@@ -1,0 +1,132 @@
+# LiveScript Console
+
+A small fantasy console for the ESP32-S3. Games are written in LiveScript and
+compiled to Xtensa machine code on the board by
+[ESPLiveScript2](https://github.com/hpwit/new-parser) (asmparser2).
+
+- **Screen:** 400x240 pixels, one byte a pixel, 256 colours from a palette
+  the cart can change.
+- **Sprites:** a 256x256 sprite sheet (1,024 sprites of 8x8, colour 0
+  transparent) and a flag byte per sprite.
+- **Map:** a tile map of up to 32,768 cells.
+- **Frame loop:** owned by the runtime. It calls the cart's `init()` once,
+  then `update()` and `draw()` 60 times a second.
+
+Status, 0.1:
+- The runtime, the cart formats and the two players are written.
+- The runtime runs Fern Dash in QEMU (see Tests) and on the MaTouch 7"
+  (MatouchPlayer: 60 fps, about 4 ms of update + draw a frame). The keyboard
+  there is untested since the USB host port fix (see Players).
+- GuitionPlayer has not run on its board yet.
+- There is no editor yet: carts are made on a computer.
+
+## Carts
+
+A cart is a `.lsc` text file:
+
+```
+livescript cart 1
+title Fern Dash
+__code__
+...the LiveScript code...
+__pal__
+000000 14121d 2b2838 ...       256 colours RRGGBB, 16 a line
+__gfx__
+0000000101010100...            a line a row of the sheet, 2 hex digits a pixel
+__flags__
+0000000102...                  a line for 32 sprites, 2 hex digits each
+__map__ 160 30
+000000010010...                a line a row, 3 hex digits a cell
+```
+
+Left-out `__gfx__` rows are empty, and left-out flags are 0. Without
+`__pal__`, the cart gets the default palette: 32 base colours, then 28 hue
+ramps of 8 shades. Without `__map__`, it gets an empty 256x64 map.
+
+A `.lsc.png` is the same cart as a picture you can share. It is a PNG of the
+screen, with the whole `.lsc` text in a private `lsCa` chunk. That chunk is
+1 byte for the method (0 stored, 1 zlib), 4 bytes for the text's length (big
+endian), then the text. The console reads both kinds, and image viewers
+ignore the chunk.
+
+`tools/lsc.py` does the same on a computer:
+
+```
+python3 tools/lsc.py pack carts/fern.lsc carts/fern.lsc.png --label title.png
+python3 tools/lsc.py unpack carts/fern.lsc.png fern.lsc
+python3 tools/lsc.py header carts/fern.lsc fern_cart.h fernCart
+python3 tools/lsc.py info carts/fern.lsc.png
+```
+
+Without `--label`, the picture is a title card made from the cart's title.
+
+## Built-ins
+
+| | |
+|---|---|
+| `cls(c)` | clear the screen to colour c |
+| `pset(x, y, c)`, `pget(x, y)` | one pixel |
+| `rectfill(x0, y0, x1, y1, c)`, `rect(...)` | a box, corners included |
+| `circfill(x, y, r, c)`, `line(x0, y0, x1, y1, c)` | |
+| `spr(n, x, y)` | sprite n (0–1023), colour 0 transparent |
+| `sprx(n, x, y, w, h, flip)` | w x h sprites from n, mirrored when flip |
+| `map(cx, cy, sx, sy, cw, ch)` | cw x ch map cells from (cx, cy), drawn at (sx, sy); cell 0 is not drawn |
+| `mget(x, y)`, `mset(x, y, n)` | a map cell (0 outside the map) |
+| `fget(n)`, `fset(n, f)` | a sprite's flags |
+| `camera(x, y)` | offset for everything drawn after it (reset before each `draw()`) |
+| `clip(x0, y0, x1, y1)` | only draw inside this box, in screen pixels; `clip(0, 0, 399, 239)` resets it |
+| `text(s, x, y, c)`, `textbig(s, x, y, c, k)`, `textn(n, x, y, c)` | the 3x5 font (k times bigger); a number |
+| `btn(b)`, `btnp(b)` | button b held / pressed this frame: 0 left, 1 right, 2 up, 3 down, 4 O, 5 X |
+| `rnd(n)` | 0 to n-1 |
+| `setpal(i, 0xRRGGBB)` | change a palette colour |
+| `frame()` | frames since the cart started |
+
+Floats passed to these are truncated to ints. Stopping or restarting the cart
+restores its map, flags and palette to their loaded state.
+
+## Players
+
+- **`examples/MatouchPlayer`:** the MaTouch 7" (800x480, 2x) with a USB
+  keyboard. Arrows; Z, C or Space for O; X for X. Esc starts the cart again,
+  and F1 saves the screen as a picture cart in `/carts`.
+- **`examples/GuitionPlayer`:** the Guition 4848S040 (480x480). The screen is
+  scaled 1.2x at the top, with a touch pad below: a cross, O, X, and R to
+  start again.
+
+Both play the first `.lsc` or `.lsc.png` in `/carts` on the FFat partition
+(labelled `ffat`, or SolarOS's `flash`), or the built-in Fern Dash.
+
+On the MaTouch, MatouchPlayer first sets the CH422G I/O expander's outputs to
+`0x1E`, as SolarOS does. That holds EXIO5 (USB_SEL) low, which makes the
+native USB socket the host port the keyboard is on. Both need the modified LovyanGFX Bus_RGB driver,
+as the asmparser2 MaTouch and Guition games do.
+
+Board settings: ESP32S3 Dev Module, PSRAM "OPI PSRAM", Flash 16MB,
+Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)".
+
+Compiling a cart takes seconds on the board. `LiveScriptConsoleFS.h`
+(`startCached()`) keeps the compiled code next to the cart (`.bin`) and
+starts from it while the cart and the sketch build are unchanged.
+
+## Tests
+
+`examples/SelfTest` runs without a display, on any ESP32 or in QEMU. It loads
+Fern Dash from text and from its picture, and checks that both give the same
+cart. It runs 300 frames of the title, then lets a bot play. It writes both
+screens as picture cart PNGs, and checks the compile error report.
+
+```
+python3 tools/selftest.py serial.log out/   # writes the pictures it printed
+```
+
+Under QEMU (Espressif's 9.0.0 build, `-machine esp32s3`), there is no PSRAM:
+- The test compiles the cart before `begin()` and starts it with
+  `startCompiled()`.
+- It is linked with
+  `--build-property "compiler.c.elf.extra_flags=-Wl,--wrap=heap_caps_get_largest_free_block"`,
+  because that call panics in the emulator.
+
+Results on 2026-12-02 (QEMU):
+- All checks pass.
+- The title frame matches the browser mock-up's pixel for pixel.
+- The PNGs it writes open in standard viewers and hold the cart unchanged.
