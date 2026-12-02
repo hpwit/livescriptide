@@ -744,10 +744,25 @@ size_t Console::writeText(Print &out)
       n += out.write((const uint8_t *)line, k);
    }
    n += out.printf("__map__ %d %d\n", mapW, mapH);
-   for (int y = 0; y < mapH; y++)
+   // empty cells at the end of a row, and empty rows at the end, are left
+   // out (they read back as 0): an empty map is its size line alone
+   int mrows = mapH;
+   while (mrows > 0)
+   {
+      bool any = false;
+      for (int x = 0; x < mapW && !any; x++)
+         any = mapAsLoaded[(mrows - 1) * mapW + x] != 0;
+      if (any)
+         break;
+      mrows--;
+   }
+   for (int y = 0; y < mrows; y++)
    {
       int k = 0;
-      for (int x = 0; x < mapW && x < SHEET; x++)
+      int cells = mapW < SHEET ? mapW : SHEET;
+      while (cells > 0 && mapAsLoaded[y * mapW + cells - 1] == 0)
+         cells--;
+      for (int x = 0; x < cells; x++)
       {
          uint16_t v = mapAsLoaded[y * mapW + x];
          line[k++] = HEXD[(v >> 8) & 15];

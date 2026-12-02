@@ -58,6 +58,7 @@ letter without a symbol:
 | Ctrl+T, Shift+Ctrl+T | next / previous tab (F1-F7 too, when there are F keys) |
 | Escape | the shell and back; stops a game |
 | Ctrl+C, X, V | copy, cut, paste (a line when nothing is selected) |
+| Ctrl+E | select all the code |
 | Ctrl+D | the line twice |
 | Ctrl+F, Ctrl+N, Ctrl+G | find, find the next, go to a line |
 | Ctrl+Up / Down, Ctrl+Left / Right | a page; a word |
@@ -96,7 +97,7 @@ __map__ 160 30
 000000010010...                a line a row, 3 hex digits a cell
 ```
 
-Left-out `__gfx__` rows are empty, and left-out flags are 0. Without
+Left-out `__gfx__` rows are empty, left-out flags and map cells are 0. Without
 `__pal__`, the cart gets the default palette: 32 base colours, then 28 hue
 ramps of 8 shades. Without `__map__`, it gets an empty 256x64 map.
 

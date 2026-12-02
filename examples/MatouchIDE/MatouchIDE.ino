@@ -11,7 +11,7 @@
 //   Ctrl+R (or Ctrl+A) run    Ctrl+B check    Ctrl+S save    Ctrl+Z undo
 //   Ctrl+T next tab           Escape: the shell, or stops the game
 //   Ctrl+W the screen doubled, or a 400x240 window at 1:1 (as SolarOS)
-//   code: Ctrl+C X V copy cut paste, Ctrl+D duplicate a line, Ctrl+F find,
+//   code: Ctrl+E select all, Ctrl+C X V copy cut paste, Ctrl+D duplicate a line, Ctrl+F find,
 //         Ctrl+N find next, Ctrl+G go to a line, Shift+arrows select,
 //         Ctrl+Up / Down a page, Tab / Shift+Tab indent
 //   games: arrows, Z / C / Space = O, X = X
@@ -22,6 +22,8 @@
 //                 Backspace, 4f-52 arrows), MODS 1 Ctrl, 2 Shift
 //   h CODE MS     a key held down for MS milliseconds (it repeats)
 //   p X Y         a tap on the screen (0-399, 0-239)
+//   upload NAME   the lines after it, up to a line "__end__", saved as
+//                 /carts/NAME.lsc (then "load! NAME" in the shell)
 //   shot          prints the screen as a .lsc.png in base64, between
 //                 "BEGIN shot.lsc.png" and "END" (tools/selftest.py saves it)
 //
@@ -139,9 +141,13 @@ static int tapX = -1, tapY = -1, tapFrames = 0;
 static unsigned holdCode = 0;
 static uint32_t holdUntil = 0;
 
+// an upload in progress: the cart's text, gathered line by line
+static File uploadFile;
+static char uploadPath[64];
+
 static void serialRemote()
 {
-   static char line[200];
+   static char line[1100];   // a __gfx__ line is 512 characters
    static int n = 0;
    while (Serial.available())
    {
@@ -156,7 +162,28 @@ static void serialRemote()
       }
       line[n] = 0;
       n = 0;
-      if (!strncmp(line, "t ", 2))
+      if (uploadFile)
+      {
+         if (!strcmp(line, "__end__"))
+         {
+            size_t size = uploadFile.size();
+            uploadFile.close();
+            ::printf("upload: %s, %u bytes\n", uploadPath, (unsigned)size);
+         }
+         else
+         {
+            uploadFile.print(line);
+            uploadFile.print('\n');
+         }
+         continue;
+      }
+      if (!strncmp(line, "upload ", 7))
+      {
+         snprintf(uploadPath, sizeof(uploadPath), "/carts/%s.lsc", line + 7);
+         uploadFile = FFat.open(uploadPath, "w");
+         ::printf("upload: %s %s\n", uploadPath, uploadFile ? "open" : "cannot be written");
+      }
+      else if (!strncmp(line, "t ", 2))
          for (const char *p = line + 2; *p; p++)
          {
             ide.key(0, *p, 0, true);
@@ -217,6 +244,7 @@ static void lcdInitTask(void *done)
 
 void setup()
 {
+   Serial.setRxBufferSize(8192);   // a cart uploaded while the IDE draws
    Serial.begin(115200);
    expanderInit();
    xTaskCreatePinnedToCore(lcdInitTask, "lcdInit", 4096, xTaskGetCurrentTaskHandle(), 5, NULL, 0);

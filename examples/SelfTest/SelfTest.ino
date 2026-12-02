@@ -221,7 +221,9 @@ void setup()
       printf("SKIP reading the picture back: no memory for it\n");
 
    // a compile error is reported, with its line
-   check(!console.loadText("title Broken\n__code__\nvoid init()\n{\n   int x = ;\n}\n") || !console.start(), "a broken cart does not start");
+   // (a 1x1 map: without one, the cart gets 64 KB of empty map, which QEMU's
+   // ESP32-S3, with no PSRAM, may not have left at this point)
+   check(!console.loadText("title Broken\n__code__\nvoid init()\n{\n   int x = ;\n}\n__map__ 1 1\n") || !console.start(), "a broken cart does not start");
    printf("error shown: %s\n", console.error());
    check(strstr(console.error(), "LINE") != nullptr, "the error says the line");
 

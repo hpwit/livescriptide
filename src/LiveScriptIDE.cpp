@@ -956,6 +956,10 @@ void codeKey(uint8_t code, char ch, uint8_t mods)
       case KEY_A + ('n' - 'a'):
          findNext();
          return;
+      case KEY_A + ('e' - 'a'):   // everything (Ctrl+A runs, as in SolarOS)
+         anchor = 0;
+         cur = len;
+         return;
       case KEY_A + ('g' - 'a'):
          promptKind = P_GOTO;
          promptText[0] = 0;
@@ -2284,7 +2288,7 @@ void command(char *c)
       say(6, "code sprite map pal sfx music: open a tab");
       say(4, "load! and new! drop changes not saved");
       say(4, "^R run  ^B check  ^S save  ^Z undo  ^T next tab");
-      say(4, "code: ^C ^X ^V  ^D line twice  ^F find  ^N next  ^G line");
+      say(4, "code: ^E all ^C ^X ^V  ^D line twice  ^F find ^N next ^G line");
       say(4, "escape: shell / editor; while playing: stop");
       return;
    }
