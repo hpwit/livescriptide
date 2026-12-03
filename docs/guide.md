@@ -20,6 +20,7 @@ You need a MaTouch 7" with the **MatouchIDE** sketch from [livescriptide](https:
 | --- | --- |
 | CODE | write the cart's code |
 | SPRITE | draw the sprites, set their flags |
+| META | group up to 16 sprites into a meta sprite |
 | MAP | lay out tiles on the map |
 | PAL | change the 256 colours |
 | SFX, MUSIC | planned: there is no sound yet |
@@ -200,6 +201,8 @@ void draw()
 `frame()` counts the frames since the cart started. `frame() / 8` goes up by one every 8 frames, and `% 2` makes that 0, 1, 0, 1: sprite 1, then 2, about 8 times a second. `sprx` draws a block of w x h sprites and mirrors it when its last argument is true, so you draw the character facing right only once.
 
 Ctrl+S saves the cart with its sprites: the code, the sheet, the map and the palette are one file.
+
+**Bigger than 8 x 8: meta sprites.** A character of 16 x 16 pixels is 4 sprites, a boss of 32 x 32 is 16. The META tab groups up to 16 sprites into a **meta sprite**, numbered 0 to 63, in one of five shapes: 16x1, 8x2, 4x4, 2x8 or 1x16. Choose its shape, then tap one of its cells and a sprite in the sheet below; the next cell is selected, so you can tap the sprites one after another. Any sprites can be used, from anywhere in the sheet, and a cell left at 0 stays empty: a 16 x 16 character is a 4x4 meta sprite with its top left 2 x 2 cells filled. FROM SHEET fills every cell from a block of the sheet, starting at the sprite you picked last. In the code, `mspr(m, x, y)` draws meta sprite m with its top left corner at (x, y), and `msprx(m, x, y, flip)` draws it mirrored.
 
 ## Step 4: going round with sin and cos
 
@@ -945,6 +948,8 @@ __gfx__
 0000000101010100...             one line a row of the sheet, 2 hex digits a pixel
 __flags__
 0000000102...                   one line for 32 sprites, 2 hex digits each
+__meta__
+03 4 4 001002003004...          a meta sprite a line: its number, w, h (hex), its cells
 __map__ 64 30
 000010010...                    one line a row of the map, 3 hex digits a cell
 ```
@@ -979,6 +984,7 @@ Coordinates are screen pixels, 0 to 399 across and 0 to 239 down, moved by `came
 | `line(x0, y0, x1, y1, c)` | a line |
 | `spr(n, x, y)` | sprite n (0-1023); colour 0 is transparent |
 | `sprx(n, x, y, w, h, flip)` | w x h sprites from n, mirrored when flip is true |
+| `mspr(m, x, y)`, `msprx(m, x, y, flip)` | meta sprite m (0-63) from the META tab, mirrored when flip is true |
 | `map(cx, cy, sx, sy, cw, ch)` | cw x ch map cells from cell (cx, cy), drawn at (sx, sy); cell 0 is not drawn |
 | `mget(x, y)`, `mset(x, y, n)` | read or change a map cell (0 outside the map) |
 | `fget(n)`, `fset(n, f)` | read or change sprite n's 8 flags |
@@ -1020,7 +1026,7 @@ LiveScript is a C subset, compiled to the ESP32-S3's own machine code on the boa
 |  |  |
 | --- | --- |
 | Screen | 400 x 240 pixels, 256 colours from a palette of 0xRRGGBB colours |
-| Sprites | 1,024 of 8 x 8 pixels, in a 256 x 256 sheet; 8 flags each |
+| Sprites | 1,024 of 8 x 8 pixels, in a 256 x 256 sheet; 8 flags each; 64 meta sprites of up to 16 sprites |
 | Map | up to 32,768 cells, at most 256 wide (256 x 128) |
 | Frame rate | 60 updates a second; draw at most once a frame |
 | Buttons | 6: the arrows, O and X |

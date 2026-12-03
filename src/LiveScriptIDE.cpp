@@ -189,7 +189,8 @@ enum
    D_SHEET,
    D_MAP,
    D_FLAGS,
-   D_PAL
+   D_PAL,
+   D_META
 };
 struct DataSnap
 {
@@ -219,6 +220,11 @@ void pushDataUndo(int kind)
    {
       s.n = SPRITES;
       src = cd.flags;
+   }
+   else if (kind == D_META)
+   {
+      s.n = sizeof(Meta) * METAS;
+      src = cd.metas;
    }
    else
    {
@@ -260,6 +266,8 @@ bool undoData(int kind)
          memcpy(cd.flags, s.d, s.n);
       else if (s.kind == D_PAL)
          memcpy(cd.pal, s.d, s.n);
+      else if (s.kind == D_META)
+         memcpy(cd.metas, s.d, s.n);
       else if (s.w == cd.mapW && s.h == cd.mapH)
          memcpy(cd.map, s.d, s.n);
       free(s.d);
@@ -279,6 +287,7 @@ enum
 {
    T_CODE,
    T_SPRITE,
+   T_META,
    T_MAP,
    T_PAL,
    T_SFX,
@@ -286,7 +295,7 @@ enum
    T_SHELL,
    TABS
 };
-const char *TAB_NAMES[TABS] = {"CODE", "SPRITE", "MAP", "PAL", "SFX", "MUSIC", "SHELL"};
+const char *TAB_NAMES[TABS] = {"CODE", "SPRITE", "META", "MAP", "PAL", "SFX", "MUSIC", "SHELL"};
 int tab = T_CODE, prevTab = T_CODE;
 
 void run();
@@ -700,7 +709,8 @@ const char *KEYWORDS[] = {"void", "int", "float", "bool", "char", "if", "else", 
                           "true", "false"};
 const char *BUILTIN_NAMES[] = {"cls", "pset", "pget", "rectfill", "rect", "circfill", "line", "spr", "sprx", "map",
                                "mget", "mset", "fget", "fset", "camera", "clip", "text", "textbig", "textn",
-                               "btn", "btnp", "rnd", "setpal", "frame"};
+                               "btn", "btnp", "rnd", "setpal", "frame", "mspr", "msprx", "sin", "cos",
+                               "atan2", "sqrt"};
 
 bool isWord(const char *s, int n, const char *const *list, int count)
 {
@@ -877,6 +887,8 @@ const Sig BUILTIN_SIGS[] = {
     {"mset", "x, y, n", "put tile n in a map cell"},
     {"fget", "n", "the 8 flags of sprite n"},
     {"fset", "n, f", "set the flags of sprite n"},
+    {"mspr", "m, x, y", "meta sprite m (up to 16 sprites, the META tab)"},
+    {"msprx", "m, x, y, flip", "meta sprite m, mirrored when flip"},
     {"camera", "x, y", "shift everything drawn after it"},
     {"clip", "x0, y0, x1, y1", "draw only inside this box"},
     {"text", "s, x, y, c", "words, 4 pixels a letter"},
@@ -1974,6 +1986,221 @@ void spriteKey(uint8_t code, char ch, uint8_t mods)
    page = sel >> 8;
 }
 
+
+// ======================================================================
+// META: meta sprites, up to 16 sprites drawn as one by mspr(m, x, y)
+// ======================================================================
+const uint8_t META_SHAPES[5][2] = {{16, 1}, {8, 2}, {4, 4}, {2, 8}, {1, 16}};
+int metaSel = 0, metaCell = 0, metaPage = 0, metaPick = 1;
+
+Meta &curMeta() { return console.data().metas[metaSel]; }
+
+// a new shape keeps the sprites in reading order
+void metaShape(int, int, int k)
+{
+   pushDataUndo(D_META);
+   Meta &m = curMeta();
+   m.w = META_SHAPES[k][0];
+   m.h = META_SHAPES[k][1];
+   if (metaCell >= m.w * m.h)
+      metaCell = 0;
+}
+
+void metaStep(int, int, int d)
+{
+   metaSel = (metaSel + d + METAS) % METAS;
+   metaCell = 0;
+}
+
+// the cells from a block of the sheet: the sprite picked last at the top left
+void metaFromSheet(int, int, int)
+{
+   Meta &m = curMeta();
+   if (!m.w)
+   {
+      flashError("CHOOSE A SHAPE FIRST");
+      return;
+   }
+   pushDataUndo(D_META);
+   for (int j = 0; j < m.h; j++)
+      for (int i = 0; i < m.w; i++)
+      {
+         int col = (metaPick & 31) + i, row = (metaPick >> 5) + j;
+         m.cell[j * m.w + i] = col < 32 && row < 32 ? row * 32 + col : 0;
+      }
+   flash("META %d: FROM SPRITE %d, %dX%d", metaSel, metaPick, m.w, m.h);
+}
+
+void metaClear(int, int, int)
+{
+   pushDataUndo(D_META);
+   memset(&curMeta(), 0, sizeof(Meta));
+   metaCell = 0;
+}
+
+// where the meta sprite is drawn: as big as fits 384 x 128
+int metaScale(const Meta &m)
+{
+   if (!m.w)
+      return 1;
+   int a = 384 / (m.w * 8), b = 128 / (m.h * 8);
+   int k = a < b ? a : b;
+   return k < 1 ? 1 : k;
+}
+
+void metaCellHit(int x, int y, int)
+{
+   Meta &m = curMeta();
+   if (!m.w)
+      return;
+   int k = metaScale(m), cs = 8 * k;
+   int i = (x - 8) / cs, j = (y - 26) / cs;
+   if (i >= 0 && i < m.w && j >= 0 && j < m.h)
+      metaCell = j * m.w + i;
+}
+
+// a sprite of the sheet into the selected cell, then the next cell
+void metaSheetHit(int x, int y, int)
+{
+   int r = (y - 164) / 8, c = (x - 8) / 8;
+   if (r < 0 || r > 7 || c < 0 || c > 31)
+      return;
+   metaPick = metaPage * 256 + r * 32 + c;
+   Meta &m = curMeta();
+   if (!m.w)
+   {
+      flash("SPRITE %d PICKED: NOW A SHAPE, THEN FROM SHEET OR A CELL", metaPick);
+      return;
+   }
+   pushDataUndo(D_META);
+   m.cell[metaCell] = metaPick;
+   metaCell = (metaCell + 1) % (m.w * m.h);
+}
+
+void metaPageHit(int, int, int p) { metaPage = p; }
+
+void metaView()
+{
+   uFill(0, 10, W - 1, 231, 1);
+   Meta &m = curMeta();
+   char t[64];
+   uText("META", 8, 14, 4);
+   snprintf(t, sizeof(t), "%02d", metaSel);
+   uText(t, 28, 14, 7);
+   button(40, 12, 9, "<", false, metaStep, -1);
+   button(51, 12, 9, ">", false, metaStep, 1);
+   const char *shapeNames[5] = {"16X1", "8X2", "4X4", "2X8", "1X16"};
+   for (int k = 0; k < 5; k++)
+      button(68 + k * 30, 12, 28, shapeNames[k], m.w == META_SHAPES[k][0] && m.h == META_SHAPES[k][1], metaShape, k);
+   button(222, 12, 46, "FROM SHEET", false, metaFromSheet);
+   button(272, 12, 30, "CLEAR", false, metaClear);
+   if (!m.w)
+   {
+      uRect(8, 26, 391, 153, 2);
+      uText("EMPTY: CHOOSE ITS SHAPE ABOVE", 140, 80, 5);
+      uText("THEN TAP A CELL AND A SPRITE BELOW, OR FROM SHEET", 100, 92, 4);
+   }
+   else
+   {
+      int k = metaScale(m), cs = 8 * k;
+      for (int j = 0; j < m.h; j++)
+         for (int i = 0; i < m.w; i++)
+         {
+            int X = 8 + i * cs, Y = 26 + j * cs, n = m.cell[j * m.w + i];
+            if (n)
+               block((n & 31) * 8, (n >> 5) * 8, 8, X, Y, k);
+            else
+            {
+               uFill(X, Y, X + cs - 1, Y + cs - 1, 2);
+               uPset(X + cs / 2, Y + cs / 2, 3);
+            }
+         }
+      // the cells' edges, the selected one in white
+      for (int j = 0; j < m.h; j++)
+         for (int i = 0; i < m.w; i++)
+            if (j * m.w + i != metaCell)
+               uRect(8 + i * cs, 26 + j * cs, 8 + i * cs + cs - 1, 26 + j * cs + cs - 1, cs >= 16 ? 3 : 2);
+      int si = metaCell % m.w, sj = metaCell / m.w;
+      uRect(8 + si * cs - 1, 26 + sj * cs - 1, 8 + si * cs + cs, 26 + sj * cs + cs, 7);
+      hit(8, 26, 8 + m.w * cs - 1, 26 + m.h * cs - 1, metaCellHit, metaCellHit);
+      // the real size, on the right when there is room
+      if (8 + m.w * cs + 12 + m.w * 8 < W && k > 1)
+      {
+         int X = 8 + m.w * cs + 12;
+         uText("1:1", X, 26, 4);
+         uFill(X - 1, 33, X + m.w * 8, 34 + m.h * 8, 2);
+         for (int j = 0; j < m.h; j++)
+            for (int i = 0; i < m.w; i++)
+               if (m.cell[j * m.w + i])
+                  spr(m.cell[j * m.w + i], X + i * 8, 34 + j * 8);
+      }
+      snprintf(t, sizeof(t), "CELL %d,%d: SPRITE %03d", si, sj, m.cell[metaCell]);
+      uText(t, 8, 156, 6);
+      snprintf(t, sizeof(t), "MSPR(%d, X, Y)", metaSel);
+      uText(t, 120, 156, 22);
+   }
+   uText("SHEET", 272, 166, 4);
+   for (int p = 0; p < 4; p++)
+   {
+      char n[2] = {(char)('1' + p), 0};
+      button(298 + p * 12, 164, 10, n, p == metaPage, metaPageHit, p);
+   }
+   for (int r = 0; r < 8; r++)
+      for (int c = 0; c < 32; c++)
+         spr(metaPage * 256 + r * 32 + c, 8 + c * 8, 164 + r * 8, true);
+   if ((metaPick >> 8) == metaPage)
+   {
+      int r = (metaPick & 255) >> 5, c = metaPick & 31;
+      uRect(7 + c * 8, 163 + r * 8, 16 + c * 8, 172 + r * 8, 17);
+   }
+   hit(8, 164, 263, 227, metaSheetHit);
+   uText("TAP A CELL, THEN A SPRITE", 272, 180, 5);
+   uText("ARROWS: CELL", 272, 190, 4);
+   uText("SHIFT+ARROWS: META", 272, 198, 4);
+   uText("1-5 SHAPE  DEL EMPTY CELL", 272, 206, 4);
+   uText("^Z UNDO", 272, 214, 4);
+   char left[64];
+   if (m.w)
+      snprintf(left, sizeof(left), "META %02d  %dX%d  PICKED SPRITE %03d", metaSel, m.w, m.h, metaPick);
+   else
+      snprintf(left, sizeof(left), "META %02d  EMPTY  PICKED SPRITE %03d", metaSel, metaPick);
+   status(left, "");
+}
+
+void metaKey(uint8_t code, char ch, uint8_t mods)
+{
+   Meta &m = curMeta();
+   if (mods & KMOD_SHIFT)
+   {
+      if (code == KEY_LEFT || code == KEY_UP)
+         metaStep(0, 0, -1);
+      else if (code == KEY_RIGHT || code == KEY_DOWN)
+         metaStep(0, 0, 1);
+      return;
+   }
+   if (ch >= '1' && ch <= '5')
+   {
+      metaShape(0, 0, ch - '1');
+      return;
+   }
+   if (!m.w)
+      return;
+   int n = m.w * m.h;
+   if (code == KEY_LEFT)
+      metaCell = (metaCell + n - 1) % n;
+   else if (code == KEY_RIGHT)
+      metaCell = (metaCell + 1) % n;
+   else if (code == KEY_UP)
+      metaCell = (metaCell + n - m.w) % n;
+   else if (code == KEY_DOWN)
+      metaCell = (metaCell + m.w) % n;
+   else if (code == KEY_DELETE || code == KEY_BACKSPACE)
+   {
+      pushDataUndo(D_META);
+      m.cell[metaCell] = 0;
+   }
+}
+
 // ======================================================================
 // MAP
 // ======================================================================
@@ -2714,7 +2941,7 @@ void command(char *c)
       say(6, "run          check          title [TEXT]");
       say(6, "mapsize W H  info           cls");
       say(6, "screen 1: a 400x240 window   screen 2: doubled (^W)");
-      say(6, "code sprite map pal sfx music: open a tab");
+      say(6, "code sprite meta map pal sfx music: open a tab");
       say(4, "load! and new! drop changes not saved");
       say(4, "^R run  ^B check  ^S save  ^Z undo  ^T next tab");
       say(4, "code: ^E all ^C ^X ^V  ^D line twice  ^F find ^N next ^G line");
@@ -3140,6 +3367,7 @@ void handleKey(const KeyEv &k)
       {
          bool done = tab == T_CODE    ? undoCode()
                      : tab == T_SPRITE ? undoData(D_SHEET)
+                     : tab == T_META   ? undoData(D_META)
                      : tab == T_MAP    ? undoData(D_MAP)
                      : tab == T_PAL    ? undoData(D_PAL)
                                        : false;
@@ -3171,6 +3399,9 @@ void handleKey(const KeyEv &k)
    case T_SPRITE:
       spriteKey(k.code, k.ch, k.mods);
       break;
+   case T_META:
+      metaKey(k.code, k.ch, k.mods);
+      break;
    case T_MAP:
       mapKey(k.code, k.ch, k.mods);
       break;
@@ -3196,6 +3427,9 @@ void render()
       break;
    case T_SPRITE:
       spriteView();
+      break;
+   case T_META:
+      metaView();
       break;
    case T_MAP:
       mapView();

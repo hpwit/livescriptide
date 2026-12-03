@@ -113,10 +113,21 @@ def pack(cart_path, out_path, label_path=None):
     text = read_cart(cart_path)
     picture = open(label_path, 'rb').read() if label_path else title_card(title_of(text))
     out = SIG
+    idat = b''
     for kind, data in chunks(picture):
         if kind in (b'IEND', b'lsCa'):
             continue
+        if kind == b'IDAT':
+            # gathered, and compressed again at the end: a picture written by
+            # the board (shot, export) has its pixels stored, not compressed
+            idat += data
+            continue
+        if idat:
+            out += chunk(b'IDAT', zlib.compress(zlib.decompress(idat), 9))
+            idat = b''
         out += chunk(kind, data)
+    if idat:
+        out += chunk(b'IDAT', zlib.compress(zlib.decompress(idat), 9))
     out += chunk(b'lsCa', b'\x01' + struct.pack('>I', len(text)) + zlib.compress(text, 9))
     out += chunk(b'IEND', b'')
     open(out_path, 'wb').write(out)

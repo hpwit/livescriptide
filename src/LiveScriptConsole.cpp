@@ -33,6 +33,7 @@ Console console;
 static uint8_t *scr;                 // W x H palette indices
 static uint8_t *sheet;               // SHEET x SHEET palette indices
 static uint8_t flags[SPRITES], flagsAsLoaded[SPRITES];
+static Meta metas[METAS];           // the game cannot change them: one copy
 static uint16_t *map, *mapAsLoaded;  // tile numbers, mapW x mapH
 static int mapW, mapH;
 static uint32_t pal24[256], palAsLoaded[256];   // 0xRRGGBB
@@ -303,6 +304,22 @@ static void b_mset(int x, int y, int v)
 }
 static int b_fget(int n) { return flags[n & (SPRITES - 1)]; }
 static void b_fset(int n, int f) { flags[n & (SPRITES - 1)] = (uint8_t)f; }
+// meta sprite m: its cells, left to right and top to bottom; mirrored when
+// flip (the cells swap sides and each sprite is mirrored)
+static void b_msprx(int m, int x, int y, int flip)
+{
+   if (m < 0 || m >= METAS)
+      return;
+   const Meta &mt = metas[m];
+   for (int j = 0; j < mt.h; j++)
+      for (int i = 0; i < mt.w; i++)
+      {
+         int s = mt.cell[j * mt.w + i];
+         if (s)
+            sprS(s, x - camX + (flip ? mt.w - 1 - i : i) * 8, y - camY + j * 8, flip != 0);
+      }
+}
+static void b_mspr(int m, int x, int y) { b_msprx(m, x, y, 0); }
 static void b_camera(int x, int y)
 {
    camX = x;
@@ -358,6 +375,8 @@ static const struct
     {"void", "mset", "int,int,int", (void *)b_mset},
     {"int", "fget", "int", (void *)b_fget},
     {"void", "fset", "int,int", (void *)b_fset},
+    {"void", "mspr", "int,int,int", (void *)b_mspr},
+    {"void", "msprx", "int,int,int,int", (void *)b_msprx},
     {"void", "camera", "int,int", (void *)b_camera},
     {"void", "clip", "int,int,int,int", (void *)b_clip},
     {"void", "text", "char*,int,int,int", (void *)b_text},
@@ -398,8 +417,8 @@ static int hexv(char c)
 
 static int sectionOf(const char *l, size_t n)
 {
-   static const char *names[] = {"__code__", "__pal__", "__gfx__", "__flags__", "__map__", "__label__"};
-   for (int k = 0; k < 6; k++)
+   static const char *names[] = {"__code__", "__pal__", "__gfx__", "__flags__", "__map__", "__label__", "__meta__"};
+   for (int k = 0; k < 7; k++)
    {
       size_t m = strlen(names[k]);
       if (n >= m && memcmp(l, names[k], m) == 0 && (n == m || l[m] == ' ' || l[m] == '\r'))
@@ -442,6 +461,7 @@ bool Console::loadText(const char *t, size_t len)
    defaultPalette();
    memset(sheet, 0, SHEET * SHEET);
    memset(flagsAsLoaded, 0, sizeof(flagsAsLoaded));
+   memset(metas, 0, sizeof(metas));
    int section = -1, row = 0, palN = 0;
    const char *codeStart = nullptr, *codeEnd = nullptr;
    const char *p = t, *end = t + len;
@@ -517,6 +537,24 @@ bool Console::loadText(const char *t, size_t len)
          for (int x = 0; x < SHEET && 2 * x + 1 < (int)n; x++)
             sheet[row * SHEET + x] = (uint8_t)(hexv(p[2 * x]) << 4 | hexv(p[2 * x + 1]));
          row++;
+      }
+      else if (section == 6)
+      {
+         // a meta sprite a line: its number and size (hex), then its cells,
+         // 3 hex digits each: "03 4 4 001002..."
+         int m = -1, w = 0, h = 0, at = 0;
+         char tmp[24];
+         size_t k = n < sizeof(tmp) - 1 ? n : sizeof(tmp) - 1;
+         memcpy(tmp, p, k);
+         tmp[k] = 0;
+         if (sscanf(tmp, "%x %x %x %n", &m, &w, &h, &at) >= 3 && m >= 0 && m < METAS && w >= 1 && h >= 1 && w * h <= 16)
+         {
+            Meta &mt = metas[m];
+            mt.w = w;
+            mt.h = h;
+            for (int c = 0; c < w * h && at + 3 * c + 2 < (int)n; c++)
+               mt.cell[c] = (uint16_t)((hexv(p[at + 3 * c]) << 8 | hexv(p[at + 3 * c + 1]) << 4 | hexv(p[at + 3 * c + 2])) & (SPRITES - 1));
+         }
       }
       else if (section == 3 && row < SPRITES / 32)
       {
@@ -742,6 +780,29 @@ size_t Console::writeText(Print &out)
       }
       line[k++] = '\n';
       n += out.write((const uint8_t *)line, k);
+   }
+   // the meta sprites, when there are some
+   bool anyMeta = false;
+   for (int m = 0; m < METAS; m++)
+      anyMeta |= metas[m].w != 0;
+   if (anyMeta)
+   {
+      n += out.print("__meta__\n");
+      for (int m = 0; m < METAS; m++)
+      {
+         const Meta &mt = metas[m];
+         if (!mt.w)
+            continue;
+         int k = snprintf(line, sizeof(line), "%02x %x %x ", m, mt.w, mt.h);
+         for (int c = 0; c < mt.w * mt.h; c++)
+         {
+            line[k++] = HEXD[(mt.cell[c] >> 8) & 15];
+            line[k++] = HEXD[(mt.cell[c] >> 4) & 15];
+            line[k++] = HEXD[mt.cell[c] & 15];
+         }
+         line[k++] = '\n';
+         n += out.write((const uint8_t *)line, k);
+      }
    }
    n += out.printf("__map__ %d %d\n", mapW, mapH);
    // empty cells at the end of a row, and empty rows at the end, are left
@@ -1199,7 +1260,7 @@ bool Console::tick()
 // ---------- for an editor ----------
 Console::CartData Console::data()
 {
-   CartData d = {sheet, flagsAsLoaded, mapAsLoaded, mapW, mapH, palAsLoaded};
+   CartData d = {sheet, flagsAsLoaded, mapAsLoaded, mapW, mapH, palAsLoaded, metas};
    return d;
 }
 

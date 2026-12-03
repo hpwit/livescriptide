@@ -26,6 +26,15 @@ constexpr int H = 240;
 constexpr int SHEET = 256;      // the sprite sheet is SHEET x SHEET pixels
 constexpr int SPRITES = 1024;   // 32 x 32 sprites of 8x8
 constexpr int MAP_MAX_CELLS = 256 * 128;
+constexpr int METAS = 64;        // meta sprites: up to 16 sprites as one
+
+// a meta sprite: w x h cells (16x1, 8x2, 4x4, 2x8 or 1x16; w * h <= 16), each
+// a sprite number, 0 for an empty cell, row by row
+struct Meta
+{
+   uint8_t w, h;
+   uint16_t cell[16];
+};
 
 // the buttons, as btn(n) numbers them
 enum Button
@@ -106,6 +115,7 @@ public:
       uint16_t *map;     // mapW x mapH tile numbers
       int mapW, mapH;
       uint32_t *pal;     // 256 colours 0xRRGGBB
+      Meta *metas;       // METAS meta sprites (w 0: not defined)
    };
    CartData data();
    void dataChanged();

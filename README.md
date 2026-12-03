@@ -38,6 +38,7 @@ to a `.lsc.png` and loading it back. Each step's cart is in `carts/`:
 | `step5.lsc` | a map, flags, gravity, a camera |
 | `step5b.lsc` | the same with a `Player` and `Enemy` structs |
 | `blocks.lsc` | Blocks, a falling-blocks game in 320 lines |
+| `parade.lsc`, `parade.lsc.png` | meta sprites: a monster, a train, trees and a bird, two frames each |
 | `fern.lsc`, `fern.lsc.png` | Fern Dash, a platform game |
 
 ## The IDE
@@ -52,6 +53,9 @@ to a `.lsc.png` and loading it back. Each step's cart is in `carts/`:
   the cursor on its line, in red, until the line changes.
 - **SPRITE:** the 256x256 sheet at 8x8 or 16x16: pencil, fill, line,
   rectangle, oval, picker, flips, copy / paste, the 8 flags of each sprite.
+- **META:** meta sprites: up to 16 sprites drawn as one with `mspr()`,
+  16x1, 8x2, 4x4, 2x8 or 1x16. Tap a cell, then a sprite of the sheet (any
+  sprites, cell 0 empty), or FROM SHEET for a block of the sheet.
 - **MAP:** draw, fill and pick tiles; the arrows scroll.
 - **PAL:** the 256 colours as R, G, B sliders; a ramp from a colour; palette
   cycling to preview.
@@ -118,6 +122,8 @@ __flags__
 0000000102...                  a line for 32 sprites, 2 hex digits each
 __map__ 160 30
 000000010010...                a line a row, 3 hex digits a cell
+__meta__
+03 4 4 001002003004...         a meta sprite a line: its number, w, h (hex), its cells
 ```
 
 Left-out `__gfx__` rows are empty, left-out flags and map cells are 0. Without
@@ -154,6 +160,7 @@ Without `--label`, the picture is a title card made from the cart's title.
 | `map(cx, cy, sx, sy, cw, ch)` | cw x ch map cells from (cx, cy), drawn at (sx, sy); cell 0 is not drawn |
 | `mget(x, y)`, `mset(x, y, n)` | a map cell (0 outside the map) |
 | `fget(n)`, `fset(n, f)` | a sprite's flags |
+| `mspr(m, x, y)`, `msprx(m, x, y, flip)` | meta sprite m (0-63): up to 16 sprites as one, in 16x1, 8x2, 4x4, 2x8 or 1x16; mirrored when flip |
 | `camera(x, y)` | offset for everything drawn after it (reset before each `draw()`) |
 | `clip(x0, y0, x1, y1)` | only draw inside this box, in screen pixels; `clip(0, 0, 399, 239)` resets it |
 | `text(s, x, y, c)`, `textbig(s, x, y, c, k)`, `textn(n, x, y, c)` | the 3x5 font (k times bigger); a number |
