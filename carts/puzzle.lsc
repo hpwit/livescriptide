@@ -1,0 +1,100 @@
+livescript cart 2
+title Lights
+__code__
+// lights: turn all the lights off
+//   arrows choose a light   Z switches it and its four neighbours
+#define N 5
+#define CELL 36
+#define GX 110
+#define GY 30
+
+int light[25];
+int cx = 2;
+int cy = 2;
+int moves = 0;
+int solved = 0;
+
+void flip(int x, int y)
+{
+   if (x >= 0 && x < N && y >= 0 && y < N)
+      light[y * N + x] = 1 - light[y * N + x];
+}
+
+void press(int x, int y)
+{
+   flip(x, y);
+   flip(x - 1, y);
+   flip(x + 1, y);
+   flip(x, y - 1);
+   flip(x, y + 1);
+}
+
+// a puzzle that can be solved: presses from all lights off
+void newPuzzle()
+{
+   for (int k = 0; k < N * N; k++)
+      light[k] = 0;
+   for (int k = 0; k < 10; k++)
+      press(rnd(N), rnd(N));
+   moves = 0;
+   solved = 0;
+}
+
+void init()
+{
+   newPuzzle();
+}
+
+void update()
+{
+   if (solved)
+   {
+      if (btnp(4))
+         newPuzzle();
+      return;
+   }
+   if (btnp(0) && cx > 0)
+      cx--;
+   if (btnp(1) && cx < N - 1)
+      cx++;
+   if (btnp(2) && cy > 0)
+      cy--;
+   if (btnp(3) && cy < N - 1)
+      cy++;
+   if (btnp(4))
+   {
+      press(cx, cy);
+      moves++;
+      int on = 0;
+      for (int k = 0; k < N * N; k++)
+         on = on + light[k];
+      if (on == 0)
+         solved = 1;
+   }
+}
+
+void draw()
+{
+   cls(1);
+   for (int y = 0; y < N; y++)
+      for (int x = 0; x < N; x++)
+      {
+         int px = GX + x * CELL;
+         int py = GY + y * CELL;
+         int c = 2;
+         if (light[y * N + x])
+            c = 17;
+         rectfill(px, py, px + CELL - 4, py + CELL - 4, c);
+      }
+   rect(GX + cx * CELL - 2, GY + cy * CELL - 2, GX + cx * CELL + CELL - 3, GY + cy * CELL + CELL - 3, 7);
+   text("LIGHTS: TURN THEM ALL OFF", 4, 4, 6);
+   text("MOVES", 300, 4, 6);
+   textn(moves, 324, 4, 17);
+   if (solved)
+   {
+      textbig("SOLVED!", 140, 100, 21, 4);
+      text("Z: ANOTHER ONE", 172, 140, 7);
+   }
+   else
+      text("ARROWS CHOOSE   Z SWITCHES IT AND ITS NEIGHBOURS", 100, 222, 5);
+}

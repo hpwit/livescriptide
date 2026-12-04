@@ -3,8 +3,8 @@
 
   lsc.py pack   cart.lsc out.lsc.png [--label picture.png]
       The cart as a picture: a PNG with the whole .lsc text inside (an
-      "lsCa" chunk, zlib compressed). The picture is the label PNG, as it is
-      (any PNG), or a title card made from the cart's title.
+      "lsCa" chunk, zlib compressed). The picture is the label PNG (any PNG,
+      its pixels compressed again), or a title card made from the cart's title.
   lsc.py unpack cart.lsc.png out.lsc
       The .lsc text back out of a picture cart.
   lsc.py header cart.lsc|cart.lsc.png out.h [name]
@@ -13,6 +13,14 @@
       Any file as a C byte array (a picture cart to load with Console::load).
   lsc.py info   cart.lsc|cart.lsc.png
       The title and the size of each section.
+  lsc.py push PORT cart.lsc|cart.lsc.png [NAME]
+      Sends a cart to a board running MatouchIDE (its USB serial port, e.g.
+      /dev/cu.wchusbserial...): saved as /carts/NAME.lsc. Needs pyserial.
+  lsc.py pull PORT FILE [out]
+      Fetches /carts/FILE from the board (fern.lsc, fern.lsc.png...).
+  lsc.py upgrade old.lsc new.lsc
+      A version 1 cart (8x8 sprites) as a version 2 cart: each sprite drawn
+      again 2x as a 16x16 sprite, as the console does when it loads one.
 
 The console reads and writes the same files (Console::load/writePng).
 """
@@ -172,6 +180,110 @@ def info(path):
         print(f'{k:10} {n:5} lines {b:7} bytes')
 
 
+def upgrade(in_path, out_path):
+    """a version 1 cart (8x8 sprites, a 256x256 sheet) as a version 2 cart:
+    each sprite n drawn again 2x as the 16x16 sprite n of a 512x512 sheet,
+    as the console does when it loads one; the rest is kept as it is"""
+    text = read_cart(in_path).decode()
+    lines = text.split('\n')
+    if not lines[0].startswith('livescript cart 1'):
+        print(f'{in_path}: not a version 1 cart')
+        return 1
+    lines[0] = 'livescript cart 2'
+    out, i = [], 0
+    while i < len(lines):
+        if lines[i] != '__gfx__':
+            out.append(lines[i])
+            i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+        old = []
+        while i < len(lines) and not lines[i].startswith('__'):
+            old.append(lines[i])
+            i += 1
+        px = [[0] * 256 for _ in range(256)]
+        for y, row in enumerate(old[:256]):
+            for x in range(min(256, len(row) // 2)):
+                px[y][x] = int(row[2 * x:2 * x + 2], 16)
+        new = [[0] * 512 for _ in range(512)]
+        for n in range(1024):
+            ox, oy, nx, ny = (n % 32) * 8, (n // 32) * 8, (n % 32) * 16, (n // 32) * 16
+            for y in range(16):
+                for x in range(16):
+                    new[ny + y][nx + x] = px[oy + y // 2][ox + x // 2]
+        rows = max((y for y in range(512) if any(new[y])), default=-1) + 1
+        out += [''.join('%02x' % v for v in new[y]) for y in range(rows)]
+    open(out_path, 'w').write('\n'.join(out))
+    print(f'{out_path}: 16x16 sprites (the code may count tiles of 8 pixels)')
+    return 0
+
+
+def board(port):
+    try:
+        import serial
+    except ImportError:
+        sys.exit('push and pull need pyserial: python3 -m pip install pyserial')
+    import time
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = port, 115200, 0.05
+    s.dtr = False
+    s.rts = False
+    s.open()
+    # opening the port may restart the board: wait for the IDE, a little
+    buf, end = b'', time.time() + 4
+    while time.time() < end and b'ide: ready' not in buf:
+        buf += s.read(4096)
+    return s
+
+
+def wait_for(s, marker, secs):
+    import time
+    buf, end = b'', time.time() + secs
+    while time.time() < end and marker not in buf:
+        buf += s.read(8192)
+    return buf
+
+
+def push(port, path, name=None):
+    import time, os
+    text = read_cart(path).decode()
+    name = name or os.path.basename(path).split('.lsc')[0]
+    s = board(port)
+    s.write(('upload %s\n' % name).encode())
+    time.sleep(0.3)
+    for line in text.split('\n'):
+        s.write((line + '\n').encode())
+        time.sleep(0.004 + len(line) / 9000)
+    s.write(b'__end__\n')
+    got = wait_for(s, b' bytes', 15).decode('utf-8', 'replace')
+    s.close()
+    line = [l for l in got.splitlines() if l.startswith('upload:')]
+    print(line[-1] if line else 'no answer from the board (is MatouchIDE running?)')
+
+
+def pull(port, name, out=None):
+    import base64
+    s = board(port)
+    s.write(('download %s\n' % name).encode())
+    got = wait_for(s, b'\nEND', 120).decode('utf-8', 'replace')
+    s.close()
+    if 'BEGIN ' not in got:
+        print('the board did not send %s: %s' % (name, got.strip()[-80:]))
+        return 1
+    part = got[got.index('BEGIN '):]
+    head, rest = part.split('\n', 1)
+    size = int(head.split()[-1])
+    data = base64.b64decode(''.join(rest.split('\nEND')[0].split()))
+    if len(data) != size:
+        print('%s: %d bytes received of %d: try again' % (name, len(data), size))
+        return 1
+    out = out or name
+    open(out, 'wb').write(data)
+    print('%s: %d bytes' % (out, size))
+    return 0
+
+
 def main(a):
     if len(a) >= 3 and a[0] == 'pack':
         label = a[a.index('--label') + 1] if '--label' in a else None
@@ -185,6 +297,12 @@ def main(a):
         to_bytes(a[1], a[2], a[3])
     elif len(a) == 2 and a[0] == 'info':
         info(a[1])
+    elif len(a) in (3, 4) and a[0] == 'push':
+        push(a[1], a[2], a[3] if len(a) == 4 else None)
+    elif len(a) in (3, 4) and a[0] == 'pull':
+        return pull(a[1], a[2], a[3] if len(a) == 4 else None)
+    elif len(a) == 3 and a[0] == 'upgrade':
+        return upgrade(a[1], a[2])
     else:
         print(__doc__)
         return 1

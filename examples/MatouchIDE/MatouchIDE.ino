@@ -24,8 +24,11 @@
 //   p X Y         a tap on the screen (0-399, 0-239)
 //   upload NAME   the lines after it, up to a line "__end__", saved as
 //                 /carts/NAME.lsc (then "load! NAME" in the shell)
-//   shot          prints the screen as a .lsc.png in base64, between
+//   download FILE a file of /carts in base64, between "BEGIN FILE SIZE"
+//                 and "END" (tools/lsc.py push and pull use these two)
+//   shot          prints the screen as a PNG in base64, between
 //                 "BEGIN shot.lsc.png" and "END" (tools/selftest.py saves it)
+//   shotcart      the same with the cart inside: a .lsc.png
 //
 // Needs the modified LovyanGFX Bus_RGB driver and ESP32_USB_Host_HID with the
 // release hook, as the asmparser2 MaTouch games, and in its keyboard.h the
@@ -40,6 +43,7 @@
 #include <Wire.h>
 #include "LiveScriptConsole.h"
 #include "LiveScriptIDE.h"
+#include "LiveScriptWeb.h"
 #include "fern_cart.h"
 #include "mbedtls/base64.h"
 
@@ -72,6 +76,17 @@ static void present(const uint8_t *screen, const uint16_t *pal)
 // setResolution(W400x240)): both read the frame buffer the same way, so
 // present() does not change. Ctrl+W or the shell's "screen 1" / "screen 2".
 static volatile int screenScale = 2;
+
+// Wi-Fi: the carts on a web page (the shell's "wifi NAME PASSWORD")
+static bool network(const char *ssid, const char *pass, char *status, size_t n)
+{
+   if (!ssid)
+   {
+      web.stop();
+      return true;
+   }
+   return web.connect(ssid, pass, status, n);
+}
 static bool scaler(int scale)
 {
    lcd._bus_instance.pixel_size = scale == 1 ? 7 : 2;
@@ -166,9 +181,11 @@ static void serialRemote()
       {
          if (!strcmp(line, "__end__"))
          {
-            size_t size = uploadFile.size();
             uploadFile.close();
-            ::printf("upload: %s, %u bytes\n", uploadPath, (unsigned)size);
+            File f = FFat.open(uploadPath, "r");
+            ::printf("upload: %s, %u bytes\n", uploadPath, (unsigned)(f ? f.size() : 0));
+            if (f)
+               f.close();
          }
          else
          {
@@ -182,6 +199,28 @@ static void serialRemote()
          snprintf(uploadPath, sizeof(uploadPath), "/carts/%s.lsc", line + 7);
          uploadFile = FFat.open(uploadPath, "w");
          ::printf("upload: %s %s\n", uploadPath, uploadFile ? "open" : "cannot be written");
+      }
+      else if (!strncmp(line, "download ", 9))
+      {
+         // a file of /carts in base64: "BEGIN name size", the lines, "END"
+         char path[80];
+         snprintf(path, sizeof(path), "/carts/%s", line + 9);
+         File f = FFat.open(path, "r");
+         if (!f || f.isDirectory())
+            ::printf("download: no %s\n", path);
+         else
+         {
+            ::printf("BEGIN %s %u\n", line + 9, (unsigned)f.size());
+            Base64Print b;
+            uint8_t chunk[57];
+            int n;
+            while ((n = f.read(chunk, sizeof(chunk))) > 0)
+               b.write(chunk, n);
+            b.flush();
+            ::printf("END\n");
+         }
+         if (f)
+            f.close();
       }
       else if (!strncmp(line, "t ", 2))
          for (const char *p = line + 2; *p; p++)
@@ -208,11 +247,11 @@ static void serialRemote()
          sscanf(line + 2, "%d %d", &tapX, &tapY);
          tapFrames = 3;
       }
-      else if (!strcmp(line, "shot"))
+      else if (!strcmp(line, "shot") || !strcmp(line, "shotcart"))
       {
          ::printf("BEGIN shot.lsc.png\n");
          Base64Print b;
-         console.writePng(b, console.screen(), ide.playing() ? console.palette24() : console.data().pal);
+         console.writePng(b, console.screen(), ide.playing() ? console.palette24() : console.data().pal, line[4] != 0);
          b.flush();
          ::printf("END\n");
       }
@@ -265,6 +304,11 @@ void setup()
    bool fs = FFat.begin(false) || FFat.begin(false, "/ffat", 10, "flash");
    printf("ide: %s\n", fs ? "carts in /carts" : "no FFat partition: carts are not saved");
    ide.setScaler(scaler);
+   if (fs)
+   {
+      web.begin(FFat, "/carts");
+      ide.setNetwork(network);
+   }
    if (!ide.begin(present, fs ? &FFat : nullptr, "/carts", fernCart))
    {
       printf("ide: no memory for the IDE\n");
@@ -311,4 +355,10 @@ void loop()
       }
    }
    ide.loop();
+   web.loop();
+   if (web.changed)
+   {
+      web.changed = false;
+      ide.filesChanged();
+   }
 }

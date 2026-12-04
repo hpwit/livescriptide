@@ -85,6 +85,15 @@ public:
    // / "screen 2" and Ctrl+W call it, and the choice is kept in a file.
    void setScaler(bool (*scaler)(int scale));
    int scale() const;
+
+   // Wi-Fi (the shell's "wifi NAME PASSWORD" and "wifi off"): the sketch's
+   // function joins the network (ssid nullptr: off) and writes the board's
+   // address or what went wrong in status. Set before begin(): the network
+   // saved in DIR/.wifi is joined again at start-up.
+   typedef bool (*NetworkFunction)(const char *ssid, const char *pass, char *status, size_t n);
+   void setNetwork(NetworkFunction fn);
+   // carts were added or deleted by someone else (the Wi-Fi page)
+   void filesChanged();
 };
 
 extern Ide ide;

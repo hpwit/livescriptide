@@ -1,5 +1,6 @@
-// SelfTest: runs the LiveScript Console with no display, on any ESP32 (or in
-// QEMU), and prints what it checks:
+// SelfTest: runs the LiveScript Console with no display, on an ESP32-S3
+// with PSRAM (the 16x16 sprite sheet takes 256 KB), and prints what it
+// checks:
 //   - Fern Dash read from its .lsc text, then from its .lsc.png picture: the
 //     same cart both ways (the picture's cart is zlib compressed);
 //   - the cart compiled and run: init(), 300 frames of the title, a frame;
@@ -9,9 +10,10 @@
 // Two screens are printed as picture carts (the title, and the game the bot
 // played), in base64 between "BEGIN name" and "END" lines:
 //   python3 tools/selftest.py serial.log out/
-// writes them as .lsc.png files. In QEMU (no PSRAM, see the README), the
-// cart is compiled before begin(), and the sketch is linked with
+// writes them as .lsc.png files. (Up to version 1 carts, with 8x8 sprites,
+// it also ran in QEMU, linked with
 //   --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=heap_caps_get_largest_free_block"
+// the sheet no longer fits there without PSRAM.)
 #include "LiveScriptConsole.h"
 #include "script_executable.h"
 #include "fern_cart.h"

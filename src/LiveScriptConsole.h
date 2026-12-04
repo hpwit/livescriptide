@@ -3,9 +3,9 @@
 // on the board itself).
 //
 // The screen is 400x240 pixels, one byte a pixel, shown through a palette of
-// 256 colours. A cart has its code, its palette, a sprite sheet of 256x256
-// pixels (1,024 sprites of 8x8, colour 0 transparent), a flag byte per sprite
-// and a tile map. The runtime owns the frame loop: it calls the cart's init()
+// 256 colours. A cart has its code, its palette, a sprite sheet of 512x512
+// pixels (1,024 sprites of 16x16, colour 0 transparent), a flag byte per
+// sprite, meta sprites and a tile map of 16x16 tiles. The runtime owns the frame loop: it calls the cart's init()
 // once, then update() and draw() 60 times a second.
 //
 // The runtime does not know the board: the sketch gives it a present()
@@ -23,8 +23,10 @@ namespace lsc
 {
 constexpr int W = 400;
 constexpr int H = 240;
-constexpr int SHEET = 256;      // the sprite sheet is SHEET x SHEET pixels
-constexpr int SPRITES = 1024;   // 32 x 32 sprites of 8x8
+constexpr int SPR = 16;         // a sprite is SPR x SPR pixels, and so is a map tile
+constexpr int SHEET = 512;      // the sprite sheet is SHEET x SHEET pixels
+constexpr int SPRITES = 1024;   // 32 x 32 sprites of 16x16
+constexpr int MAP_MAX_W = 256;  // map cells across, at most
 constexpr int MAP_MAX_CELLS = 256 * 128;
 constexpr int METAS = 64;        // meta sprites: up to 16 sprites as one
 
@@ -103,7 +105,8 @@ public:
    // The cart as a .lsc.png picture: the current screen, the cart inside.
    // An editor gives its own picture (W x H indices) and palette (0xRRGGBB),
    // e.g. the last frame of a game it stopped.
-   size_t writePng(Print &out, const uint8_t *picture = nullptr, const uint32_t *palette = nullptr);
+   // withCart false: the picture alone (a screenshot), no lsCa chunk.
+   size_t writePng(Print &out, const uint8_t *picture = nullptr, const uint32_t *palette = nullptr, bool withCart = true);
 
    // ---------- for an editor: the cart's data, while it is not running ----------
    // The data as loaded (what writeText() saves and what stop() puts back).
@@ -131,10 +134,16 @@ public:
    bool resizeMap(int w, int h);
 
    const char *title() const { return cartTitle; }
+   // the cart loaded was a version 1 cart, with 8x8 sprites: they were
+   // doubled to 16x16 (its code, made for 8 pixel tiles, may need changes)
+   bool doubledSprites() const { return spritesDoubled; }
    const char *error() const { return errorText; }
    uint32_t frames() const { return frameCount; }
    // how long the last update() + draw() took, in microseconds
    uint32_t frameTime() const { return lastFrameUs; }
+   // the frame time and the frames a second, over the game (tick() draws it)
+   void showStats(bool on);
+   bool statsShown() const;
    uint8_t *screen();
    // the random numbers rnd() gives, for tests that must repeat
    void seed(uint32_t s);
@@ -149,6 +158,8 @@ private:
    int64_t nextStep = 0;
    const uint8_t *compiledBin = nullptr;
    uint32_t compiledSize = 0;
+   bool spritesDoubled = false;
+   bool doubleSprites();
    bool launch();
    void showCompiling();
    void fail(const char *what, const char *detail);

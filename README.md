@@ -6,9 +6,11 @@ compiled to Xtensa machine code on the board by
 
 - **Screen:** 400x240 pixels, one byte a pixel, 256 colours from a palette
   the cart can change.
-- **Sprites:** a 256x256 sprite sheet (1,024 sprites of 8x8, colour 0
-  transparent) and a flag byte per sprite.
-- **Map:** a tile map of up to 32,768 cells.
+- **Sprites:** a 512x512 sprite sheet (1,024 sprites of 16x16, colour 0
+  transparent), a flag byte per sprite, and 64 meta sprites of up to 16
+  sprites.
+- **Map:** a tile map of up to 32,768 cells of 16x16 pixels (the screen
+  shows 25 x 15).
 - **Frame loop:** owned by the runtime. It calls the cart's `init()` once,
   then `update()` and `draw()` 60 times a second.
 
@@ -17,7 +19,8 @@ Status, 0.1:
 - On the MaTouch 7": MatouchIDE edits, compiles and plays carts (Fern Dash
   compiles in about 8 s, then runs at 60 fps with about 4 ms of update + draw
   a frame). MatouchPlayer plays them, with the USB keyboard.
-- The runtime runs Fern Dash in QEMU too (see Tests).
+- Since 16x16 sprites (version 2 carts), the self-test runs on the board:
+  QEMU has no PSRAM for the 256 KB sheet (see Tests).
 - GuitionPlayer has not run on its board yet, and the IDE has no Guition
   sketch yet (it needs an on-screen keyboard).
 
@@ -38,6 +41,8 @@ to a `.lsc.png` and loading it back. Each step's cart is in `carts/`:
 | `step5.lsc` | a map, flags, gravity, a camera |
 | `step5b.lsc` | the same with a `Player` and `Enemy` structs |
 | `blocks.lsc` | Blocks, a falling-blocks game in 320 lines |
+| `shooter.lsc` | a ship, its shots, waves of enemies (`new NAME shooter`) |
+| `puzzle.lsc` | Lights, a lights-out puzzle (`new NAME puzzle`) |
 | `parade.lsc`, `parade.lsc.png` | meta sprites: a monster, a train, trees and a bird, two frames each |
 | `fern.lsc`, `fern.lsc.png` | Fern Dash, a platform game |
 
@@ -50,18 +55,48 @@ to a `.lsc.png` and loading it back. Each step's cart is in `carts/`:
   cursor is in shown in the status bar (as SolarOS's editor), syntax
   colours, lowercase letters, Shift+arrows to select, copy /
   cut / paste, undo, find, go to a line, auto-indent. A compile error puts
-  the cursor on its line, in red, until the line changes.
-- **SPRITE:** the 256x256 sheet at 8x8 or 16x16: pencil, fill, line,
-  rectangle, oval, picker, flips, copy / paste, the 8 flags of each sprite.
+  the cursor on its line, in red, until the line changes, with a hint in
+  plain words above the status bar.
+- **SPRITE:** the 512x512 sheet, a sprite or 2x2 at a time: pencil, fill, line,
+  rectangle, oval, picker, flips, copy / paste (from one cart to another
+  too), the 8 flags of each sprite. Ctrl+arrows move a pixel cursor and
+  Space applies the tool there, for pixel-exact work.
 - **META:** meta sprites: up to 16 sprites drawn as one with `mspr()`,
   16x1, 8x2, 4x4, 2x8 or 1x16. Tap a cell, then a sprite of the sheet (any
   sprites, cell 0 empty), or FROM SHEET for a block of the sheet.
-- **MAP:** draw, fill and pick tiles; the arrows scroll.
+- **MAP:** draw, fill, pick and select tiles; the arrows scroll. M shows the
+  whole map (a tap goes there); a selection is copied with Ctrl+C, pasted at
+  the cursor with Ctrl+V, emptied with Delete.
 - **PAL:** the 256 colours as R, G, B sliders; a ramp from a colour; palette
   cycling to preview.
 - **SFX, MUSIC:** planned (no sound yet).
+- **CARTS:** the carts as their pictures (the last frame played, or the
+  picture of a `.lsc.png`), 9 a page: tap to choose, again to open; RUN,
+  DELETE.
 - **SHELL:** `load`, `save`, `export` (a `.lsc.png` of the last frame
-  played), `new`, `ls`, `rm`, `title`, `mapsize`, `info`.
+  played), `new NAME [hello|platformer|shooter|puzzle]`, `ls`, `rm`, `title`,
+  `mapsize`, `info`, `recover`, `wifi`, `screen`.
+
+Ctrl+H (or the **?** button) opens the help of the tab: its keys, the keys
+that work everywhere, and the built-ins with their parameters; typing finds
+a line. The top bar also has UNDO, SAVE and run buttons, for the touch
+screen alone.
+
+While a game runs: P pauses it, N plays one frame while paused, F shows the
+frame time and the frames a second. `watch("NAME", value)` in the code shows
+a value at the top right, to see what the game is doing.
+
+The IDE autosaves a cart with changes not saved every minute (in
+`/carts/.autosave.lsc`): after a crash or a power cut it says so at start-up,
+and `recover` gets the changes back. The compiled code of each cart is kept
+in `/carts/.NAME.bin`, so after a reboot an unchanged cart starts at once.
+
+`wifi NETWORK PASSWORD` joins a Wi-Fi network (`LiveScriptWeb.h`) and serves a
+page at the board's address: the carts with their pictures, to download,
+delete, or send from the browser. The network is kept in `/carts/.wifi`, its
+password in plain text; the page has no password, so use it on a network you
+trust. Wi-Fi stays off until asked for (on some RGB panels the radio makes the
+picture jitter); `wifi off` stops it.
 
 `carts/hello.lsc` is the game loop in a few lines: HELLO moved with the
 arrows, a sprite going round it. The IDE puts it in `/carts` when it is not
@@ -102,22 +137,27 @@ modifier byte of the key being reported, for Ctrl and Shift): one variable
 and one line in `key_event_callback()`, see the comment in the sketch.
 
 The sketch also answers on the serial port, for tests and screenshots:
-`t TEXT` types, `k CODE [MODS]` presses a key, `p X Y` taps, and `shot`
-prints the screen as a `.lsc.png` in base64.
+`t TEXT` types, `k CODE [MODS]` presses a key, `h CODE MS` holds one, `p X Y`
+taps, `upload NAME` saves a cart sent after it, `download FILE` sends one,
+`shot` prints the screen as a PNG in base64 and `shotcart` as a `.lsc.png`.
+`tools/lsc.py push` and `pull` use them: carts to and from the board by USB.
+
+With Wi-Fi and the web server the sketch is about 1.5 MB: use the partition
+scheme "16M Flash (3MB APP/9.9MB FATFS)".
 
 ## Carts
 
 A cart is a `.lsc` text file:
 
 ```
-livescript cart 1
+livescript cart 2
 title Fern Dash
 __code__
 ...the LiveScript code...
 __pal__
 000000 14121d 2b2838 ...       256 colours RRGGBB, 16 a line
 __gfx__
-0000000101010100...            a line a row of the sheet, 2 hex digits a pixel
+0000000101010100...            a line a row of the 512x512 sheet, 2 hex digits a pixel
 __flags__
 0000000102...                  a line for 32 sprites, 2 hex digits each
 __map__ 160 30
@@ -125,6 +165,12 @@ __map__ 160 30
 __meta__
 03 4 4 001002003004...         a meta sprite a line: its number, w, h (hex), its cells
 ```
+
+A version 1 cart (`livescript cart 1`, from before 16x16 sprites) has 8x8
+sprites in a 256x256 sheet: the console doubles each sprite n into the 16x16
+sprite n as it loads it, and saves it as version 2. Its code, made for 8
+pixel tiles, needs its tile sizes changed. `tools/lsc.py upgrade` does the
+same conversion on a computer.
 
 Left-out `__gfx__` rows are empty, left-out flags and map cells are 0. Without
 `__pal__`, the cart gets the default palette: 32 base colours, then 28 hue
@@ -143,6 +189,9 @@ python3 tools/lsc.py pack carts/fern.lsc carts/fern.lsc.png --label title.png
 python3 tools/lsc.py unpack carts/fern.lsc.png fern.lsc
 python3 tools/lsc.py header carts/fern.lsc fern_cart.h fernCart
 python3 tools/lsc.py info carts/fern.lsc.png
+python3 tools/lsc.py upgrade old.lsc new.lsc     # a version 1 cart: 8x8 sprites doubled to 16x16
+python3 tools/lsc.py push /dev/cu.wchusbserial... carts/blocks.lsc   # to the board (MatouchIDE)
+python3 tools/lsc.py pull /dev/cu.wchusbserial... blocks.lsc out.lsc  # from the board
 ```
 
 Without `--label`, the picture is a title card made from the cart's title.
@@ -168,6 +217,7 @@ Without `--label`, the picture is a title card made from the cart's title.
 | `rnd(n)` | 0 to n-1 |
 | `setpal(i, 0xRRGGBB)` | change a palette colour |
 | `frame()` | frames since the cart started |
+| `watch("NAME", value)` | shows the value at the top right while the game runs |
 | `sin(a)`, `cos(a)`, `atan2(y, x)`, `sqrt(v)` | floats; angles in radians |
 
 Floats passed to these are truncated to ints. Stopping or restarting the cart
@@ -199,7 +249,8 @@ starts from it while the cart and the sketch build are unchanged.
 
 ## Tests
 
-`examples/SelfTest` runs without a display, on any ESP32 or in QEMU. It loads
+`examples/SelfTest` runs without a display, on an ESP32-S3 with PSRAM (the
+sheet takes 256 KB). It loads
 Fern Dash from text and from its picture, and checks that both give the same
 cart. It runs 300 frames of the title, then lets a bot play. It writes both
 screens as picture cart PNGs, and checks the compile error report.
@@ -208,14 +259,8 @@ screens as picture cart PNGs, and checks the compile error report.
 python3 tools/selftest.py serial.log out/   # writes the pictures it printed
 ```
 
-Under QEMU (Espressif's 9.0.0 build, `-machine esp32s3`), there is no PSRAM:
-- The test compiles the cart before `begin()` and starts it with
-  `startCompiled()`.
-- It is linked with
-  `--build-property "compiler.c.elf.extra_flags=-Wl,--wrap=heap_caps_get_largest_free_block"`,
-  because that call panics in the emulator.
-
-Results on 2026-12-02 (QEMU):
-- All checks pass.
-- The title frame matches the browser mock-up's pixel for pixel.
-- The PNGs it writes open in standard viewers and hold the cart unchanged.
+Up to version 1 (8x8 sprites, a 64 KB sheet) it also ran in QEMU
+(Espressif's 9.0.0 build, `-machine esp32s3`, no PSRAM), compiling the cart
+before `begin()` and linked with
+`--build-property "compiler.c.elf.extra_flags=-Wl,--wrap=heap_caps_get_largest_free_block"`.
+With 16x16 sprites the sheet no longer fits QEMU's internal RAM.

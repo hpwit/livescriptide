@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include <stdarg.h>
+#include "miniz.h"   // the ROM's inflate: pictures of the carts
 
 namespace lsc
 {
@@ -38,6 +39,8 @@ char cartName[40] = "";   // the file's name without .lsc / .lsc.png
 bool dirty = false;        // changed since loaded or saved
 bool (*scaler)(int) = nullptr;
 int screenScale = 2;
+Ide::NetworkFunction network = nullptr;
+char netStatus[64] = "off";
 
 struct KeyEv
 {
@@ -92,8 +95,19 @@ const uint32_t UI_BASE[32] = {
     0x13708a, 0x22b0c4, 0x8ae8f0, 0x1b2a6b, 0x3b5bd9, 0x8ea6ff, 0x5a1f7a, 0xb04fd9};
 uint8_t uiMap[32];
 
+bool uiIdentity = false;   // the CARTS tab: the default palette, UI colours as they are
+bool cartsStale = true;    // the CARTS tab's list, to read again
+bool helpOpen = false;     // the help screen (Ctrl+H)
+void writeThumb();
+
 void mapUiColours()
 {
+   if (uiIdentity)
+   {
+      for (int i = 0; i < 32; i++)
+         uiMap[i] = i;
+      return;
+   }
    const uint32_t *pal = console.data().pal;
    for (int i = 0; i < 32; i++)
    {
@@ -292,13 +306,17 @@ enum
    T_PAL,
    T_SFX,
    T_MUSIC,
+   T_CARTS,
    T_SHELL,
    TABS
 };
-const char *TAB_NAMES[TABS] = {"CODE", "SPRITE", "META", "MAP", "PAL", "SFX", "MUSIC", "SHELL"};
+const char *TAB_NAMES[TABS] = {"CODE", "SPRITE", "META", "MAP", "PAL", "SFX", "MUSIC", "CARTS", "SHELL"};
 int tab = T_CODE, prevTab = T_CODE;
 
 void run();
+void undoHit(int, int, int);
+void saveHit(int, int, int);
+void helpHit(int, int, int);
 void setTab(int x, int y, int t)
 {
    if (t != T_SHELL)
@@ -323,7 +341,17 @@ void topbar()
    }
    char name[48];
    snprintf(name, sizeof(name), "%s%s", cartName[0] ? cartName : "untitled", dirty ? "*" : "");
-   uText(name, W - 20 - tw(name), 3, 6);
+   // touch buttons: help, undo, save, run
+   uFill(W - 76, 1, W - 68, 8, 3);
+   uText("?", W - 73, 3, 7);
+   hit(W - 77, 0, W - 67, 9, helpHit);
+   uFill(W - 64, 1, W - 42, 8, 3);
+   uText("UNDO", W - 61, 3, 7);
+   hit(W - 65, 0, W - 41, 9, undoHit);
+   uFill(W - 39, 1, W - 17, 8, 3);
+   uText("SAVE", W - 36, 3, 7);
+   hit(W - 40, 0, W - 16, 9, saveHit);
+   uText(name, W - 81 - tw(name), 3, 6);
    uFill(W - 14, 1, W - 3, 8, 20);
    for (int j = 0; j < 5; j++)
       for (int i = 0; i <= (j < 4 - j ? j : 4 - j); i++)
@@ -343,6 +371,49 @@ char promptText[64] = "";
 char findText[64] = "";
 int errLine = 0;           // a compile error's line (1-based), red until the text changes
 char errText[100] = "";   // its message, in the status bar meanwhile
+const char *errHint = nullptr;   // the same in plain words, above it
+
+// the compiler's messages, in plain words: what usually causes them
+const struct
+{
+   const char *says, *hint;
+} ERROR_HINTS[] = {
+    {"Expecting external", "a declaration was expected here (int, float, void...): a } missing above?"},
+    {"already declared in current scope", "this name is already used in this block: choose another one"},
+    {"Expecting ; or =", "after a variable's name: = and its value, or ;"},
+    {"Expecting ; or )", "check the parts of the for ( ; ; ) or the call's )"},
+    {"Expecting ;", "a ; is missing at the end of the line above?"},
+    {"Expecting an integer or ]", "an array's size is a number between [ and ]"},
+    {"Expecting ]", "a ] is missing: count the [ and ]"},
+    {"Unknown token", "a character the language does not know here: a typo?"},
+    {"Invalid Statement", "not a statement: a ; or } missing above, or a typo"},
+    {"Expecting }", "a } is missing: every { needs its }"},
+    {"Function already declared", "two functions have this name"},
+    {"Expecting {", "a function's body starts with {"},
+    {"Expecting )", "a ) is missing: count the ( and )"},
+    {"break instruction", "break works only inside for, while, do or switch"},
+    {"Issue with return", "return a value from int and float functions, none from void"},
+    {"Expecting (", "a ( is missing after if, for, while or a function's name"},
+    {"find variable declaration", "this name was never declared: a typo? or declare it: int x = 0;"},
+    {"Too many arguments", "too many values in the call: the bottom line shows the parameters"},
+    {"Wrong number of arguments", "the number of values does not match: see the parameters at the bottom"},
+    {"Member does not exist", "this struct has no field of that name"},
+    {"Expecting comma", "a , is missing between two values"},
+    {"Impossible to find token", "something is missing or extra just before: a ( ) ; or a typo"},
+    {"Function not found", "no function has this name: a typo? Tab completes names"},
+    {"outside a switch", "case and default go inside a switch { }"},
+    {"Expecting :", "a : is missing after case n or default"},
+    {"PAST ITS", "an index went past the end of the array: check its limits"},
+    {"Expecting while", "a do { } needs its while ( ... ); after the }"},
+};
+
+const char *hintFor(const char *message)
+{
+   for (auto &h : ERROR_HINTS)
+      if (strstr(message, h.says))
+         return h.hint;
+   return nullptr;
+}
 // the parameters of a function just completed, shown in grey after the
 // cursor until the text changes or the cursor moves (as SolarOS's editor)
 int ghostPos = -1;
@@ -709,7 +780,7 @@ const char *KEYWORDS[] = {"void", "int", "float", "bool", "char", "if", "else", 
                           "true", "false"};
 const char *BUILTIN_NAMES[] = {"cls", "pset", "pget", "rectfill", "rect", "circfill", "line", "spr", "sprx", "map",
                                "mget", "mset", "fget", "fset", "camera", "clip", "text", "textbig", "textn",
-                               "btn", "btnp", "rnd", "setpal", "frame", "mspr", "msprx", "sin", "cos",
+                               "btn", "btnp", "rnd", "setpal", "frame", "mspr", "msprx", "watch", "sin", "cos",
                                "atan2", "sqrt"};
 
 bool isWord(const char *s, int n, const char *const *list, int count)
@@ -899,6 +970,7 @@ const Sig BUILTIN_SIGS[] = {
     {"rnd", "n", "a whole number from 0 to n - 1"},
     {"setpal", "i, rgb", "colour i becomes 0xRRGGBB"},
     {"frame", "", "the frames since the cart started"},
+    {"watch", "name, value", "shows a value at the top right while playing"},
     {"sin", "a", "the sine of a, in radians"},
     {"cos", "a", "the cosine of a, in radians"},
     {"atan2", "y, x", "the angle of (x, y), in radians"},
@@ -1336,6 +1408,12 @@ void codeView()
    hit(17, 10, W - 1, 231, codeDown, codeMove);
    char left[64];
    snprintf(left, sizeof(left), "LINE %d/%d  COL %d  %d BYTES", cl + 1, nLines, col + 1, len);
+   if (errLine && errHint && millis() >= msgUntil && promptKind == P_NONE)
+   {
+      uFill(0, 224, W - 1, 231, 8);
+      uText("HINT:", 3, 226, 11);
+      textL(errHint, 26, 226, U(13));
+   }
    if (!callStatus())
       status(left, "^R RUN  ^S SAVE  TAB COMPLETES  ESC SHELL");
 }
@@ -1593,7 +1671,11 @@ void promptKey(uint8_t code, char ch)
 // ======================================================================
 // SPRITE
 // ======================================================================
-int sel = 1, zoom = 8, colour = 31, tool = 0, page = 0;
+// the keyboard's pixel cursor: Ctrl+arrows move it, Space applies the tool
+// there (line, rectangle, oval: a first Space marks the start)
+int pcx = 0, pcy = 0, shapeX = -1, shapeY = -1;
+bool pixelCursor = false;
+int sel = 1, zoom = SPR, colour = 31, tool = 0, page = 0;   // zoom: 16 (a sprite) or 32 (2x2)
 const char *TOOL_NAMES[6] = {"PENCIL", "FILL", "LINE", "RECT", "OVAL", "PICK"};
 const char *ICONS[6][7] = {
     {".....#.", "....###", "...###.", "..###..", ".###...", "#.#....", "##....."},
@@ -1608,12 +1690,12 @@ struct
    int tool, x0, y0;
    bool on;
 } drag;
-uint8_t regionSnap[16 * 16], regionClip[16 * 16];
+uint8_t regionSnap[32 * 32], regionClip[32 * 32];
 int regionClipSize = 0;
 
 void originOf(int *ox, int *oy)
 {
-   int sx = (sel & 31) * 8, sy = (sel >> 5) * 8;
+   int sx = (sel & 31) * SPR, sy = (sel >> 5) * SPR;
    *ox = sx < SHEET - zoom ? sx : SHEET - zoom;
    *oy = sy < SHEET - zoom ? sy : SHEET - zoom;
 }
@@ -1702,7 +1784,7 @@ void flood(int px, int py, int c)
    int t = rget(px, py);
    if (t == c)
       return;
-   static int16_t stack[16 * 16 * 4][2];
+   static int16_t stack[32 * 32 * 4][2];
    int n = 0;
    stack[n][0] = px;
    stack[n++][1] = py;
@@ -1714,7 +1796,7 @@ void flood(int px, int py, int c)
          continue;
       rset(x, y, c);
       const int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-      for (int k = 0; k < 4 && n < 16 * 16 * 4; k++)
+      for (int k = 0; k < 4 && n < 32 * 32 * 4; k++)
       {
          stack[n][0] = x + d[k][0];
          stack[n++][1] = y + d[k][1];
@@ -1780,7 +1862,7 @@ void dragEnd(int, int, int) { drag.on = false; }
 void flipRegion(bool h)
 {
    pushDataUndo(D_SHEET);
-   uint8_t a[16 * 16];
+   static uint8_t a[32 * 32];
    rcopy(a);
    for (int j = 0; j < zoom; j++)
       for (int i = 0; i < zoom; i++)
@@ -1790,7 +1872,8 @@ void flipRegion(bool h)
 void clearRegion()
 {
    pushDataUndo(D_SHEET);
-   uint8_t a[16 * 16] = {0};
+   static uint8_t a[32 * 32];
+   memset(a, 0, sizeof(a));
    rput(a);
 }
 
@@ -1819,6 +1902,16 @@ void block(int ox, int oy, int size, int x, int y, int s)
    for (int j = 0; j < size; j++)
       for (int i = 0; i < size; i++)
          rectfill(x + i * s, y + j * s, x + i * s + s - 1, y + j * s + s - 1, sh[(oy + j) * SHEET + ox + i]);
+}
+
+// sprite n at half size, 8x8 (every other pixel): the sheet's pages and the
+// tile strips show 256 sprites this way
+void thumb(int n, int x, int y)
+{
+   const uint8_t *src = console.data().sheet + ((n >> 5) & 31) * SPR * SHEET + (n & 31) * SPR;
+   for (int j = 0; j < 8; j++)
+      for (int i = 0; i < 8; i++)
+         pset(x + i, y + j, src[j * 2 * SHEET + i * 2]);
 }
 
 void toolHit(int, int, int t) { tool = t; }
@@ -1863,6 +1956,15 @@ void spriteView()
             uPset(X + (cs >> 1), Y + (cs >> 1), 2);
       }
    hit(8, 16, 135, 143, spDown, spMove, dragEnd);
+   if (pixelCursor)
+   {
+      if (pcx >= zoom || pcy >= zoom)
+         pcx = pcy = 0;
+      int X = 8 + pcx * cs, Y = 16 + pcy * cs;
+      uRect(X - 1, Y - 1, X + cs, Y + cs, ((frameNo >> 3) & 1) ? 7 : 17);
+      if (shapeX >= 0)
+         uRect(8 + shapeX * cs, 16 + shapeY * cs, 8 + shapeX * cs + cs - 1, 16 + shapeY * cs + cs - 1, 11);
+   }
    for (int t = 0; t < 6; t++)
    {
       int bx = 144 + (t % 2) * 13, by = 16 + (t / 2) * 13;
@@ -1876,18 +1978,16 @@ void spriteView()
    }
    uText(TOOL_NAMES[tool], 144, 58, 5);
    uText("ZOOM", 144, 70, 4);
-   button(144, 78, 11, "8", zoom == 8, zoomHit, 8);
-   button(157, 78, 13, "16", zoom == 16, zoomHit, 16);
+   button(144, 78, 13, "16", zoom == 16, zoomHit, 16);
+   button(159, 78, 13, "32", zoom == 32, zoomHit, 32);
    button(144, 92, 26, "FLIP", false, flipHit, 1);
    button(144, 104, 26, "VFLIP", false, flipHit, 0);
    button(144, 116, 26, "CLEAR", false, clearHit);
    uText("PREVIEW", 182, 16, 4);
    uFill(181, 23, 214, 56, 26);
    block(ox, oy, zoom, 182, 24, 32 / zoom);
-   uFill(221, 23, 238, 40, 26);
-   block(ox, oy, zoom, 222, 24, 16 / zoom);
-   uFill(245, 23, 254, 32, 26);
-   block(ox, oy, zoom, 246, 24, 1);
+   uFill(221, 23, 222 + zoom, 24 + zoom, 26);
+   block(ox, oy, zoom, 222, 24, 1);
    char t[40];
    snprintf(t, sizeof(t), "#%03d", sel);
    uText(t, 182, 64, 7);
@@ -1897,7 +1997,7 @@ void spriteView()
    uFill(181, 93, 214, 126, 26);
    {
       int f = (sel + ((frameNo >> 4) & 1)) & (SPRITES - 1);
-      block((f & 31) * 8, (f >> 5) * 8, 8, 182, 94, 4);
+      block((f & 31) * SPR, (f >> 5) * SPR, SPR, 182, 94, 2);
    }
    for (int i = 0; i < 256; i++)
    {
@@ -1933,11 +2033,11 @@ void spriteView()
    }
    for (int r = 0; r < 8; r++)
       for (int c = 0; c < 32; c++)
-         spr(page * 256 + r * 32 + c, 8 + c * 8, 160 + r * 8, true);
+         thumb(page * 256 + r * 32 + c, 8 + c * 8, 160 + r * 8);
    if ((sel >> 8) == page)
    {
       int r = (sel & 255) >> 5, c = sel & 31;
-      uRect(7 + c * 8, 159 + r * 8, 8 + c * 8 + zoom, 160 + r * 8 + zoom, 7);
+      uRect(7 + c * 8, 159 + r * 8, 8 + c * 8 + zoom / 2, 160 + r * 8 + zoom / 2, 7);
    }
    hit(8, 160, 263, 223, sheetPick);
    uText("ARROWS: SPRITE", 282, 166, 4);
@@ -1952,6 +2052,34 @@ void spriteView()
    status(left, "");
 }
 
+
+void spaceTool()
+{
+   pixelCursor = true;
+   if (tool == 5)
+   {
+      colour = rget(pcx, pcy);
+      return;
+   }
+   if (tool >= 2 && shapeX < 0)
+   {
+      shapeX = pcx;
+      shapeY = pcy;
+      flash("%s FROM %d,%d: MOVE, THEN SPACE", TOOL_NAMES[tool], pcx, pcy);
+      return;
+   }
+   pushDataUndo(D_SHEET);
+   if (tool == 0)
+      rset(pcx, pcy, colour);
+   else if (tool == 1)
+      flood(pcx, pcy, colour);
+   else
+   {
+      shape(tool, shapeX, shapeY, pcx, pcy, colour);
+      shapeX = shapeY = -1;
+   }
+}
+
 void spriteKey(uint8_t code, char ch, uint8_t mods)
 {
    bool shift = mods & KMOD_SHIFT;
@@ -1961,6 +2089,20 @@ void spriteKey(uint8_t code, char ch, uint8_t mods)
          copyRegion();
       else if (code == KEY_A + ('v' - 'a'))
          pasteRegion();
+      else if (code >= KEY_RIGHT && code <= KEY_UP)
+      {
+         pixelCursor = true;
+         pcx += code == KEY_RIGHT ? 1 : code == KEY_LEFT ? -1 : 0;
+         pcy += code == KEY_DOWN ? 1 : code == KEY_UP ? -1 : 0;
+         pcx = pcx < 0 ? 0 : pcx >= zoom ? zoom - 1 : pcx;
+         pcy = pcy < 0 ? 0 : pcy >= zoom ? zoom - 1 : pcy;
+         // a pencil held down paints as it moves
+      }
+      return;
+   }
+   if (code == KEY_SPACE || ch == ' ')
+   {
+      spaceTool();
       return;
    }
    int *v = shift ? &colour : &sel;
@@ -1982,7 +2124,7 @@ void spriteKey(uint8_t code, char ch, uint8_t mods)
    else if (ch == 'v')
       flipRegion(false);
    else if (ch == 'z')
-      zoom = zoom == 8 ? 16 : 8;
+      zoom = zoom == 16 ? 32 : 16;
    page = sel >> 8;
 }
 
@@ -2039,13 +2181,15 @@ void metaClear(int, int, int)
 }
 
 // where the meta sprite is drawn: as big as fits 384 x 128
-int metaScale(const Meta &m)
+// the pixels a cell takes: a multiple of 16 that fits 384 x 128, or 8 (half
+// size) for the 1x16 shape
+int metaCellSize(const Meta &m)
 {
    if (!m.w)
-      return 1;
-   int a = 384 / (m.w * 8), b = 128 / (m.h * 8);
-   int k = a < b ? a : b;
-   return k < 1 ? 1 : k;
+      return SPR;
+   int a = 384 / m.w, b = 128 / m.h;
+   int cs = a < b ? a : b;
+   return cs >= SPR ? cs / SPR * SPR : 8;
 }
 
 void metaCellHit(int x, int y, int)
@@ -2053,7 +2197,7 @@ void metaCellHit(int x, int y, int)
    Meta &m = curMeta();
    if (!m.w)
       return;
-   int k = metaScale(m), cs = 8 * k;
+   int cs = metaCellSize(m);
    int i = (x - 8) / cs, j = (y - 26) / cs;
    if (i >= 0 && i < m.w && j >= 0 && j < m.h)
       metaCell = j * m.w + i;
@@ -2102,13 +2246,15 @@ void metaView()
    }
    else
    {
-      int k = metaScale(m), cs = 8 * k;
+      int cs = metaCellSize(m), k = cs / SPR;
       for (int j = 0; j < m.h; j++)
          for (int i = 0; i < m.w; i++)
          {
             int X = 8 + i * cs, Y = 26 + j * cs, n = m.cell[j * m.w + i];
-            if (n)
-               block((n & 31) * 8, (n >> 5) * 8, 8, X, Y, k);
+            if (n && k)
+               block((n & 31) * SPR, (n >> 5) * SPR, SPR, X, Y, k);
+            else if (n)
+               thumb(n, X, Y);
             else
             {
                uFill(X, Y, X + cs - 1, Y + cs - 1, 2);
@@ -2124,15 +2270,15 @@ void metaView()
       uRect(8 + si * cs - 1, 26 + sj * cs - 1, 8 + si * cs + cs, 26 + sj * cs + cs, 7);
       hit(8, 26, 8 + m.w * cs - 1, 26 + m.h * cs - 1, metaCellHit, metaCellHit);
       // the real size, on the right when there is room
-      if (8 + m.w * cs + 12 + m.w * 8 < W && k > 1)
+      if (8 + m.w * cs + 12 + m.w * SPR < W && k > 1 && 34 + m.h * SPR < 154)
       {
          int X = 8 + m.w * cs + 12;
          uText("1:1", X, 26, 4);
-         uFill(X - 1, 33, X + m.w * 8, 34 + m.h * 8, 2);
+         uFill(X - 1, 33, X + m.w * SPR, 34 + m.h * SPR, 2);
          for (int j = 0; j < m.h; j++)
             for (int i = 0; i < m.w; i++)
                if (m.cell[j * m.w + i])
-                  spr(m.cell[j * m.w + i], X + i * 8, 34 + j * 8);
+                  spr(m.cell[j * m.w + i], X + i * SPR, 34 + j * SPR);
       }
       snprintf(t, sizeof(t), "CELL %d,%d: SPRITE %03d", si, sj, m.cell[metaCell]);
       uText(t, 8, 156, 6);
@@ -2147,7 +2293,7 @@ void metaView()
    }
    for (int r = 0; r < 8; r++)
       for (int c = 0; c < 32; c++)
-         spr(metaPage * 256 + r * 32 + c, 8 + c * 8, 164 + r * 8, true);
+         thumb(metaPage * 256 + r * 32 + c, 8 + c * 8, 164 + r * 8);
    if ((metaPick >> 8) == metaPage)
    {
       int r = (metaPick & 255) >> 5, c = metaPick & 31;
@@ -2206,7 +2352,7 @@ void metaKey(uint8_t code, char ch, uint8_t mods)
 // ======================================================================
 int mx = 0, my = 0, mtile = 1, mtool = 0, mpair = 0;
 int mapCx = -1, mapCy = -1;   // the cell touched last
-const int VIEW_W = 50, VIEW_H = 22;
+const int VIEW_W = 25, VIEW_H = 11;   // 16-pixel tiles, 400 x 176
 
 void mapFill(int tx, int ty)
 {
@@ -2245,10 +2391,17 @@ bool mapCell(int x, int y, int *tx, int *ty)
    Console::CartData cd = console.data();
    x = x < 0 ? 0 : x > 399 ? 399 : x;
    y = y < 10 ? 10 : y > 185 ? 185 : y;
-   *tx = mx + x / 8;
-   *ty = my + (y - 10) / 8;
+   *tx = mx + x / SPR;
+   *ty = my + (y - 10) / SPR;
    return *tx < cd.mapW && *ty < cd.mapH;
 }
+
+// SELECT (tool 3): a box of cells, copied with Ctrl+C, pasted at the cursor
+// with Ctrl+V; DEL empties it. M: the whole map, a tap goes there.
+int selX0 = -1, selY0, selX1, selY1;
+uint16_t *mapClip = nullptr;
+int clipW = 0, clipH = 0;
+bool showMini = false;
 
 void mDown(int x, int y, int)
 {
@@ -2260,6 +2413,12 @@ void mDown(int x, int y, int)
    Console::CartData cd = console.data();
    drag.on = true;
    drag.tool = mtool;
+   if (mtool == 3)
+   {
+      selX0 = selX1 = tx;
+      selY0 = selY1 = ty;
+      return;
+   }
    if (mtool == 2)
    {
       mtile = cd.map[ty * cd.mapW + tx];
@@ -2289,6 +2448,120 @@ void mMove(int x, int y, int)
       cd.map[ty * cd.mapW + tx] = mtile;
    else if (drag.tool == 2)
       mtile = cd.map[ty * cd.mapW + tx];
+   else if (drag.tool == 3)
+   {
+      selX1 = tx;
+      selY1 = ty;
+   }
+}
+
+void selBox(int *x0, int *y0, int *x1, int *y1)
+{
+   *x0 = selX0 < selX1 ? selX0 : selX1;
+   *x1 = selX0 < selX1 ? selX1 : selX0;
+   *y0 = selY0 < selY1 ? selY0 : selY1;
+   *y1 = selY0 < selY1 ? selY1 : selY0;
+}
+
+void mapCopy()
+{
+   if (selX0 < 0)
+   {
+      flashError("SELECT A BOX FIRST (TOOL 4)");
+      return;
+   }
+   Console::CartData cd = console.data();
+   int x0, y0, x1, y1;
+   selBox(&x0, &y0, &x1, &y1);
+   clipW = x1 - x0 + 1;
+   clipH = y1 - y0 + 1;
+   free(mapClip);
+   mapClip = (uint16_t *)psram(clipW * clipH * 2);
+   if (!mapClip)
+   {
+      clipW = clipH = 0;
+      return;
+   }
+   for (int y = 0; y < clipH; y++)
+      for (int x = 0; x < clipW; x++)
+         mapClip[y * clipW + x] = cd.map[(y0 + y) * cd.mapW + x0 + x];
+   flash("%d X %d CELLS COPIED", clipW, clipH);
+}
+
+void mapPaste()
+{
+   if (!mapClip)
+   {
+      flashError("NOTHING COPIED");
+      return;
+   }
+   if (mapCx < 0)
+   {
+      flashError("TAP WHERE IT GOES FIRST");
+      return;
+   }
+   Console::CartData cd = console.data();
+   pushDataUndo(D_MAP);
+   for (int y = 0; y < clipH; y++)
+      for (int x = 0; x < clipW; x++)
+         if (mapCx + x < cd.mapW && mapCy + y < cd.mapH)
+            cd.map[(mapCy + y) * cd.mapW + mapCx + x] = mapClip[y * clipW + x];
+}
+
+void mapEmptySel()
+{
+   if (selX0 < 0)
+      return;
+   Console::CartData cd = console.data();
+   int x0, y0, x1, y1;
+   selBox(&x0, &y0, &x1, &y1);
+   pushDataUndo(D_MAP);
+   for (int y = y0; y <= y1; y++)
+      for (int x = x0; x <= x1; x++)
+         cd.map[y * cd.mapW + x] = 0;
+}
+
+int miniScale()
+{
+   Console::CartData cd = console.data();
+   int a = 384 / cd.mapW, b = 170 / cd.mapH, k = a < b ? a : b;
+   return k < 1 ? 1 : k;
+}
+
+void miniHit(int x, int y, int)
+{
+   Console::CartData cd = console.data();
+   int k = miniScale();
+   int cx = (x - 8) / k, cy = (y - 14) / k;
+   mx = cx - VIEW_W / 2;
+   my = cy - VIEW_H / 2;
+   int maxX = cd.mapW - VIEW_W > 0 ? cd.mapW - VIEW_W : 0, maxY = cd.mapH - VIEW_H > 0 ? cd.mapH - VIEW_H : 0;
+   mx = mx < 0 ? 0 : mx > maxX ? maxX : mx;
+   my = my < 0 ? 0 : my > maxY ? maxY : my;
+   showMini = false;
+}
+
+// the whole map, a pixel (or k) a cell, each tile as its middle colour
+void miniView()
+{
+   Console::CartData cd = console.data();
+   int k = miniScale();
+   static uint8_t tileColour[SPRITES];
+   for (int n = 0; n < SPRITES; n++)
+      tileColour[n] = cd.sheet[((n >> 5) * SPR + SPR / 2) * SHEET + (n & 31) * SPR + SPR / 2];
+   int w = cd.mapW * k, h = cd.mapH * k;
+   uFill(6, 12, 8 + w + 1, 14 + h + 1, 7);
+   for (int y = 0; y < cd.mapH; y++)
+      for (int x = 0; x < cd.mapW; x++)
+      {
+         int t = cd.map[y * cd.mapW + x];
+         int c = t ? tileColour[t] : U(1);
+         if (t && !c)
+            c = U(5);
+         rectfill(8 + x * k, 14 + y * k, 8 + x * k + k - 1, 14 + y * k + k - 1, c);
+      }
+   uRect(8 + mx * k, 14 + my * k, 8 + (mx + VIEW_W) * k - 1, 14 + (my + VIEW_H) * k - 1, 17);
+   hit(6, 12, 8 + w + 1, 14 + h + 1, miniHit);
 }
 
 void pairHit(int, int, int d)
@@ -2313,10 +2586,10 @@ void mapView()
    for (int ty = 0; ty < VIEW_H; ty++)
       for (int tx = 0; tx < VIEW_W; tx++)
       {
-         int X = tx * 8, Y = 10 + ty * 8, cx = mx + tx, cy = my + ty;
+         int X = tx * SPR, Y = 10 + ty * SPR, cx = mx + tx, cy = my + ty;
          if (cx >= cd.mapW || cy >= cd.mapH)
          {
-            uFill(X, Y, X + 7, Y + 7, 0);
+            uFill(X, Y, X + SPR - 1, Y + SPR - 1, 0);
             continue;
          }
          uPset(X, Y, 2);
@@ -2326,8 +2599,8 @@ void mapView()
       }
    if (mapCx >= mx && mapCx < mx + VIEW_W && mapCy >= my && mapCy < my + VIEW_H)
    {
-      int X = (mapCx - mx) * 8, Y = 10 + (mapCy - my) * 8;
-      uRect(X - 1, Y - 1, X + 8, Y + 8, 7);
+      int X = (mapCx - mx) * SPR, Y = 10 + (mapCy - my) * SPR;
+      uRect(X - 1, Y - 1, X + SPR, Y + SPR, 7);
    }
    noClip();
    hit(0, 10, 399, 185, mDown, mMove, dragEnd);
@@ -2344,20 +2617,20 @@ void mapView()
    uText(t, 56, 191, 3);
    for (int r = 0; r < 2; r++)
       for (int c = 0; c < 32; c++)
-         spr((mpair * 2 + r) * 32 + c, 6 + c * 8, 200 + r * 8, true);
+         thumb((mpair * 2 + r) * 32 + c, 6 + c * 8, 200 + r * 8);
    {
       int r = (mtile >> 5) - mpair * 2, c = mtile & 31;
       if (r == 0 || r == 1)
          uRect(5 + c * 8, 199 + r * 8, 14 + c * 8, 208 + r * 8, 7);
    }
    hit(6, 200, 261, 215, tilePick);
-   const char *mt[3] = {"DRAW", "FILL", "PICK"};
-   for (int i = 0; i < 3; i++)
-      button(272 + i * 32, 190, 30, mt[i], mtool == i, mtoolHit, i);
+   const char *mt[4] = {"DRAW", "FILL", "PICK", "SEL"};
+   for (int i = 0; i < 4; i++)
+      button(272 + i * 30, 190, 28, mt[i], mtool == i, mtoolHit, i);
    snprintf(t, sizeof(t), "TILE %03d", mtile);
    uText(t, 272, 206, 6);
    uFill(371, 201, 388, 218, 2);
-   block((mtile & 31) * 8, (mtile >> 5) * 8, 8, 372, 202, 2);
+   block((mtile & 31) * SPR, (mtile >> 5) * SPR, SPR, 372, 202, 1);
    uText("FLAGS", 272, 214, 4);
    uint8_t f = cd.flags[mtile];
    for (int b = 0; b < 8; b++)
@@ -2373,7 +2646,17 @@ void mapView()
       snprintf(left, sizeof(left), "X %d Y %d  TILE %03d  MAP %dX%d", mapCx, mapCy, cd.map[mapCy * cd.mapW + mapCx], cd.mapW, cd.mapH);
    else
       snprintf(left, sizeof(left), "VIEW %d,%d  MAP %dX%d", mx, my, cd.mapW, cd.mapH);
-   status(left, "ARROWS SCROLL  Q W TILES  1-3 TOOL");
+   if (selX0 >= 0)
+   {
+      int x0, y0, x1, y1;
+      selBox(&x0, &y0, &x1, &y1);
+      clip(0, 10, W, 186);
+      uRect((x0 - mx) * SPR - 1, 10 + (y0 - my) * SPR - 1, (x1 - mx + 1) * SPR, 10 + (y1 - my + 1) * SPR, ((frameNo >> 3) & 1) ? 17 : 7);
+      noClip();
+   }
+   if (showMini)
+      miniView();
+   status(left, showMini ? "TAP: GO THERE  M: CLOSE" : "1-4 TOOL  M MAP  ^C ^V COPY PASTE");
 }
 
 void mapKey(uint8_t code, char ch, uint8_t mods)
@@ -2393,8 +2676,16 @@ void mapKey(uint8_t code, char ch, uint8_t mods)
       pairHit(0, 0, -1);
    else if (ch == 'w')
       pairHit(0, 0, 1);
-   else if (ch >= '1' && ch <= '3')
+   else if (ch >= '1' && ch <= '4')
       mtool = ch - '1';
+   else if (ch == 'm')
+      showMini = !showMini;
+   else if ((mods & KMOD_CTRL) && code == KEY_A + ('c' - 'a'))
+      mapCopy();
+   else if ((mods & KMOD_CTRL) && code == KEY_A + ('v' - 'a'))
+      mapPaste();
+   else if (code == KEY_DELETE || code == KEY_BACKSPACE)
+      mapEmptySel();
    mx = mx < 0 ? 0 : mx > maxX ? maxX : mx;
    my = my < 0 ? 0 : my > maxY ? maxY : my;
 }
@@ -2692,6 +2983,47 @@ bool findCartFile(const char *name, char *path, size_t n)
    return false;
 }
 
+// autosave: a dirty cart is written to DIR/.autosave.lsc every minute (its
+// name in .autosave.name); a save, a load or a new cart removes it, so one
+// found at start-up holds changes a crash or a power cut did not save
+void autosavePath(char *p, size_t n, const char *ext) { snprintf(p, n, "%s/.autosave.%s", dir, ext); }
+
+void dropAutosave()
+{
+   if (!files)
+      return;
+   char p[64];
+   autosavePath(p, sizeof(p), "lsc");
+   if (files->exists(p))
+      files->remove(p);
+}
+
+void autosave()
+{
+   if (!files || !dirty)
+      return;
+   console.setCode(buf, len);
+   char p[64], tmp[72];
+   autosavePath(p, sizeof(p), "lsc");
+   snprintf(tmp, sizeof(tmp), "%s.tmp", p);
+   File f = files->open(tmp, "w");
+   if (!f)
+      return;
+   size_t n = console.writeText(f);
+   f.close();
+   if (!n)
+      return;
+   files->remove(p);
+   files->rename(tmp, p);
+   autosavePath(p, sizeof(p), "name");
+   f = files->open(p, "w");
+   if (f)
+   {
+      f.print(cartName);
+      f.close();
+   }
+}
+
 void rememberCart()
 {
    if (!files || !cartName[0])
@@ -2716,6 +3048,13 @@ void cartLoaded()
    my = console.data().mapH > VIEW_H ? console.data().mapH - VIEW_H : 0;
    mapCx = mapCy = -1;
    mapUiColours();
+   if (console.doubledSprites())
+   {
+      say(17, "an 8x8 cart: its sprites were doubled to 16x16, and saving");
+      say(17, "makes it a 16x16 cart. Its code counts tiles of 8 pixels:");
+      say(17, "positions and sizes in tiles (x / 8, y * 8...) need 16.");
+      flash("AN 8X8 CART: SPRITES DOUBLED TO 16X16 (SEE THE SHELL)");
+   }
 }
 
 bool loadCart(const char *name)
@@ -2748,6 +3087,7 @@ bool loadCart(const char *name)
    lastName(path, cartName, sizeof(cartName));
    cartLoaded();
    rememberCart();
+   dropAutosave();
    say(21, "loaded %s (%s)", path, console.title());
    return true;
 }
@@ -2823,21 +3163,47 @@ bool saveCart(const char *name, bool png)
    snprintf(cartName, sizeof(cartName), "%s", base);
    dirty = false;
    rememberCart();
+   dropAutosave();
+   cartsStale = true;
+   if (png)
+      writeThumb();
    say(21, "saved %s, %u bytes", path, (unsigned)n);
    flash("SAVED %s, %u BYTES", path, (unsigned)n);
    return true;
 }
 
 #include "hello_cart.inc"
+#include "templates.inc"
 
-void newCart(const char *name)
+const struct
 {
-   // the hello cart, with this name as its title
-   size_t n = strlen(HELLO_BODY) + strlen(name) + 40;
+   const char *name, *body, *what;
+} TEMPLATES[] = {
+    {"hello", HELLO_BODY, "the game loop: HELLO and a sprite going round"},
+    {"platformer", TEMPLATE_PLATFORMER, "a level, jumps, enemies to stomp (structs)"},
+    {"shooter", TEMPLATE_SHOOTER, "a ship, its shots, waves of enemies"},
+    {"puzzle", TEMPLATE_PUZZLE, "lights out on a 5 x 5 grid"},
+};
+
+void newCart(const char *name, const char *kind = "hello")
+{
+   const char *body = nullptr;
+   for (auto &t : TEMPLATES)
+      if (!strcmp(t.name, kind))
+         body = t.body;
+   if (!body)
+   {
+      say(11, "no template %s:", kind);
+      for (auto &t : TEMPLATES)
+         say(6, "  %-11s %s", t.name, t.what);
+      return;
+   }
+   // the template, with this name as its title
+   size_t n = strlen(body) + strlen(name) + 40;
    char *t = (char *)psram(n);
    if (!t)
       return;
-   snprintf(t, n, "livescript cart 1\ntitle %s\n%s", name, HELLO_BODY);
+   snprintf(t, n, "livescript cart 2\ntitle %s\n%s", name, body);
    bool ok = console.loadText(t);
    free(t);
    if (!ok)
@@ -2847,6 +3213,7 @@ void newCart(const char *name)
    }
    snprintf(cartName, sizeof(cartName), "%s", name);
    cartLoaded();
+   dropAutosave();
    haveLabel = false;
    dirty = true;
    say(21, "a new cart: %s (not saved yet)", name);
@@ -2909,6 +3276,7 @@ bool setScale(int s, bool keep)
 }
 
 void check();
+void render();
 
 void command(char *c)
 {
@@ -2937,9 +3305,11 @@ void command(char *c)
    if (!strcmp(c, "help"))
    {
       say(6, "load NAME    save [NAME]    export [NAME]: a .lsc.png");
-      say(6, "new NAME     ls             rm NAME");
+      say(6, "new NAME [hello|platformer|shooter|puzzle]   ls   rm NAME");
       say(6, "run          check          title [TEXT]");
       say(6, "mapsize W H  info           cls");
+      say(6, "recover: the changes autosaved before a crash or a power cut");
+      say(6, "wifi NAME PASSWORD: the carts on a web page; wifi off");
       say(6, "screen 1: a 400x240 window   screen 2: doubled (^W)");
       say(6, "code sprite meta map pal sfx music: open a tab");
       say(4, "load! and new! drop changes not saved");
@@ -2970,7 +3340,10 @@ void command(char *c)
    }
    if (!strcmp(c, "new"))
    {
-      newCart(arg[0] ? arg : "untitled");
+      // new NAME [TEMPLATE]
+      char name[40] = "untitled", kind[24] = "hello";
+      sscanf(arg, "%39s %23s", name, kind);
+      newCart(name, kind);
       return;
    }
    if (!strcmp(c, "save") || !strcmp(c, "export"))
@@ -2991,6 +3364,82 @@ void command(char *c)
          say(21, "removed %s", path);
       else
          say(11, "cannot remove %s", path);
+      return;
+   }
+   if (!strcmp(c, "wifi"))
+   {
+      char wp[64];
+      snprintf(wp, sizeof(wp), "%s/.wifi", dir);
+      if (!network)
+      {
+         say(11, "no Wi-Fi in this sketch");
+         return;
+      }
+      if (!arg[0])
+      {
+         say(6, "wifi: %s", netStatus);
+         say(4, "wifi NAME PASSWORD joins a network; wifi off");
+         return;
+      }
+      if (!strcmp(arg, "off"))
+      {
+         network(nullptr, nullptr, netStatus, sizeof(netStatus));
+         snprintf(netStatus, sizeof(netStatus), "off");
+         if (files)
+            files->remove(wp);
+         say(21, "wifi off");
+         return;
+      }
+      char ssid[40] = "", pass[64] = "";
+      sscanf(arg, "%39s %63s", ssid, pass);
+      say(5, "joining %s...", ssid);
+      render();
+      if (network(ssid, pass, netStatus, sizeof(netStatus)))
+      {
+         say(21, "the carts are at %s", netStatus);
+         flash("WI-FI: %s", netStatus);
+         if (files)
+         {
+            File f = files->open(wp, "w");
+            if (f)
+            {
+               f.printf("%s\n%s\n", ssid, pass);
+               f.close();
+            }
+         }
+      }
+      else
+         say(11, "%s", netStatus);
+      return;
+   }
+   if (!strcmp(c, "recover"))
+   {
+      char p[64], name[40] = "";
+      autosavePath(p, sizeof(p), "name");
+      File f = files ? files->open(p, "r") : File();
+      if (f)
+      {
+         int n = f.readBytes(name, sizeof(name) - 1);
+         name[n < 0 ? 0 : n] = 0;
+         f.close();
+      }
+      autosavePath(p, sizeof(p), "lsc");
+      f = files ? files->open(p, "r") : File();
+      size_t n = f ? f.size() : 0;
+      uint8_t *data = n ? (uint8_t *)psram(n + 1) : nullptr;
+      bool ok = data && f.read(data, n) == n && console.load(data, n);
+      if (f)
+         f.close();
+      free(data);
+      if (!ok)
+      {
+         say(11, "nothing to recover");
+         return;
+      }
+      snprintf(cartName, sizeof(cartName), "%s", name[0] ? name : "recovered");
+      cartLoaded();
+      dirty = true;
+      say(21, "recovered %s: save it (^S) to keep it", cartName);
       return;
    }
    if (!strcmp(c, "run"))
@@ -3042,10 +3491,10 @@ void command(char *c)
       int used = 0;
       for (int n = 1; n < SPRITES; n++)
       {
-         const uint8_t *s = cd.sheet + (n >> 5) * 8 * SHEET + (n & 31) * 8;
+         const uint8_t *s = cd.sheet + (n >> 5) * SPR * SHEET + (n & 31) * SPR;
          bool any = false;
-         for (int j = 0; j < 8 && !any; j++)
-            for (int i = 0; i < 8 && !any; i++)
+         for (int j = 0; j < SPR && !any; j++)
+            for (int i = 0; i < SPR && !any; i++)
                any = s[j * SHEET + i] != 0;
          used += any;
       }
@@ -3125,10 +3574,26 @@ void shellKey(uint8_t code, char ch)
 // ======================================================================
 // presenting: the cart's palette (cycled when PAL says so)
 // ======================================================================
+uint32_t defaultPal[256];
+bool defaultPalMade = false;
+const uint32_t *defaultPalette()
+{
+   if (!defaultPalMade)
+   {
+      for (int i = 0; i < 32; i++)
+         defaultPal[i] = UI_BASE[i];
+      for (int r = 0; r < 28; r++)
+         for (int s = 0; s < 8; s++)
+            defaultPal[32 + r * 8 + s] = hsl(r * 360.0f / 28, 0.62f, 0.1f + s * 0.11f);
+      defaultPalMade = true;
+   }
+   return defaultPal;
+}
+
 void presentIde()
 {
    static uint16_t pal[256];
-   const uint32_t *p24 = console.data().pal;
+   const uint32_t *p24 = (tab == T_CARTS && !helpOpen) ? defaultPalette() : console.data().pal;
    for (int i = 0; i < 256; i++)
    {
       int j = i;
@@ -3145,6 +3610,7 @@ void presentIde()
 // running the cart
 // ======================================================================
 bool isPlaying = false;
+bool paused = false, stepOne = false;   // P and N while playing
 uint8_t *bin = nullptr;
 uint32_t binSize = 0, binKey = 0;
 bool haveBin = false;
@@ -3202,8 +3668,11 @@ void showConsoleError()
    }
    tab = T_CODE;
    prevTab = T_CODE;
+   errHint = hintFor(e);
    flashError("%s", e);
    say(11, "%s", e);
+   if (errHint)
+      say(13, "hint: %s", errHint);
 }
 
 void run()
@@ -3212,7 +3681,36 @@ void run()
       return;
    promptKind = P_NONE;
    console.setCode(buf, len);
-   uint32_t key = crc32(buf, len);
+   // the key: the code, and this build of the runtime (its compiled code
+   // goes with it)
+   static const char build[] = __DATE__ " " __TIME__;
+   uint32_t key = crc32(buf, len) ^ crc32(build, sizeof(build));
+   char binPath[96] = "";
+   if (files && cartName[0])
+      snprintf(binPath, sizeof(binPath), "%s/.%s.bin", dir, cartName);
+   if ((!haveBin || key != binKey) && binPath[0])
+   {
+      // compiled before, maybe before a reboot
+      File f = files->open(binPath, "r");
+      uint32_t head[2] = {0, 0};
+      size_t n = f ? f.size() : 0;
+      if (f && n > 8 && f.read((uint8_t *)head, 8) == 8 && head[0] == 0x4243534c && head[1] == key)
+      {
+         uint8_t *b = (uint8_t *)psram(n - 8);
+         if (b && f.read(b, n - 8) == n - 8)
+         {
+            free(bin);
+            bin = b;
+            binSize = n - 8;
+            binKey = key;
+            haveBin = true;
+         }
+         else
+            free(b);
+      }
+      if (f)
+         f.close();
+   }
    if (!haveBin || key != binKey)
    {
       // the editors stay behind the box while compiling
@@ -3234,20 +3732,35 @@ void run()
       binKey = key;
       haveBin = true;
       say(5, "compiled in %u ms: %u bytes of code", (unsigned)(millis() - t0), (unsigned)size);
+      if (binPath[0])
+      {
+         File f = files->open(binPath, "w");
+         if (f)
+         {
+            const uint32_t head[2] = {0x4243534c, key};   // "LSCB"
+            f.write((const uint8_t *)head, 8);
+            f.write(bin, binSize);
+            f.close();
+         }
+      }
    }
    if (!console.startCompiled(bin, binSize))
    {
       showConsoleError();
       return;
    }
+   paused = false;
    isPlaying = true;
 }
+
+void writeThumb();
 
 void stopPlaying(const char *why)
 {
    memcpy(label, console.screen(), W * H);
    memcpy(labelPal, console.palette24(), sizeof(labelPal));
    haveLabel = true;
+   writeThumb();
    console.stop();
    isPlaying = false;
    flash("%s", why);
@@ -3274,6 +3787,7 @@ void check()
       for (char *c = errText; *c; c++)
          *c = toupper(*c);
    }
+   errHint = hintFor(d);
    tab = T_CODE;
    flashError("%s", d);
 }
@@ -3301,10 +3815,632 @@ int buttonOf(uint8_t code)
    return -1;
 }
 
+// while playing: P pauses, N plays one frame while paused, F shows the
+// frame time (keys the games do not use)
+
+// ======================================================================
+// CARTS: the carts in DIR as their pictures; open, run, delete
+// ======================================================================
+// a picture of a cart: 100 x 60 (the screen / 4), its colours already
+// matched to the default palette; DIR/.thumbs/NAME.th keeps it (100 x 60
+// indices, then 256 colours RRGGBB)
+const int TW = 100, TH = 60;
+struct CartEntry
+{
+   char name[40];
+   bool picture;      // NAME.lsc.png exists
+   bool text;         // NAME.lsc exists
+   int8_t thumbState; // 0 not looked for, 1 have it, -1 none
+   uint8_t *thumb;    // TW x TH, default palette
+};
+CartEntry *carts = nullptr;
+int nCarts = 0, cartSel = 0, cartPage = 0;
+uint32_t deleteArmed = 0, dropArmed = 0;
+
+uint8_t nearestDefault(uint32_t rgb)
+{
+   const uint32_t *pal = defaultPalette();
+   int r = rgb >> 16, g = (rgb >> 8) & 255, b = rgb & 255, best = 0, bestD = 1 << 30;
+   for (int k = 0; k < 256; k++)
+   {
+      int dr = (int)(pal[k] >> 16) - r, dg = (int)((pal[k] >> 8) & 255) - g, db = (int)(pal[k] & 255) - b;
+      int d = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+      if (d < bestD)
+      {
+         bestD = d;
+         best = k;
+      }
+   }
+   return best;
+}
+
+// a 400 x 240 picture and its palette, as a thumbnail in default colours
+void shrinkPicture(const uint8_t *pic, const uint32_t *pal, uint8_t *out)
+{
+   static uint8_t map[256];
+   for (int i = 0; i < 256; i++)
+      map[i] = nearestDefault(pal[i]);
+   for (int y = 0; y < TH; y++)
+      for (int x = 0; x < TW; x++)
+         out[y * TW + x] = map[pic[(y * 4 + 1) * W + x * 4 + 1]];
+}
+
+void thumbPath(char *p, size_t n, const char *name) { snprintf(p, n, "%s/.thumbs/%s.th", dir, name); }
+
+// the last frame played, as the cart's picture
+void writeThumb()
+{
+   if (!files || !cartName[0] || !haveLabel)
+      return;
+   static uint8_t t[TW * TH];
+   shrinkPicture(label, labelPal, t);
+   char p[96];
+   snprintf(p, sizeof(p), "%s/.thumbs", dir);
+   files->mkdir(p);
+   thumbPath(p, sizeof(p), cartName);
+   File f = files->open(p, "w");
+   if (f)
+   {
+      f.write(t, sizeof(t));
+      f.close();
+   }
+   cartsStale = true;
+}
+
+// the picture of a .lsc.png (8-bit indexed, any filter), as a thumbnail
+bool thumbFromPng(const char *path, uint8_t *out)
+{
+   File f = files->open(path, "r");
+   if (!f)
+      return false;
+   size_t n = f.size();
+   uint8_t *png = (uint8_t *)psram(n);
+   bool ok = png && f.read(png, n) == n;
+   f.close();
+   uint8_t *idat = nullptr, *raw = nullptr;
+   size_t idatN = 0;
+   static uint32_t pal[256];
+   int w = 0, h = 0;
+   if (ok)
+   {
+      memset(pal, 0, sizeof(pal));
+      idat = (uint8_t *)psram(n);
+      ok = idat != nullptr && n > 8;
+      for (size_t at = 8; ok && at + 12 <= n;)
+      {
+         uint32_t len = (uint32_t)png[at] << 24 | png[at + 1] << 16 | png[at + 2] << 8 | png[at + 3];
+         const uint8_t *type = png + at + 4, *data = png + at + 8;
+         if (at + 12 + len > n)
+            break;
+         if (!memcmp(type, "IHDR", 4))
+         {
+            w = data[0] << 24 | data[1] << 16 | data[2] << 8 | data[3];
+            h = data[4] << 24 | data[5] << 16 | data[6] << 8 | data[7];
+            ok = data[8] == 8 && data[9] == 3;
+         }
+         else if (!memcmp(type, "PLTE", 4))
+            for (uint32_t k = 0; k < len / 3 && k < 256; k++)
+               pal[k] = data[3 * k] << 16 | data[3 * k + 1] << 8 | data[3 * k + 2];
+         else if (!memcmp(type, "IDAT", 4))
+         {
+            memcpy(idat + idatN, data, len);
+            idatN += len;
+         }
+         at += 12 + len;
+      }
+   }
+   ok = ok && w == W && h == H;
+   size_t rawN = (size_t)(W + 1) * H;
+   if (ok)
+   {
+      raw = (uint8_t *)psram(rawN);
+      tinfl_decompressor *d = (tinfl_decompressor *)malloc(sizeof(tinfl_decompressor));
+      ok = raw && d;
+      if (ok)
+      {
+         tinfl_init(d);
+         size_t inN = idatN, outN = rawN;
+         tinfl_status st = tinfl_decompress(d, idat, &inN, raw, raw, &outN,
+                                            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+         ok = st == TINFL_STATUS_DONE && outN == rawN;
+      }
+      free(d);
+   }
+   if (ok)
+   {
+      // the rows' filters undone in place (1 byte a pixel)
+      for (int y = 0; y < H; y++)
+      {
+         uint8_t *row = raw + y * (W + 1), ft = row[0], *px = row + 1;
+         const uint8_t *up = y ? raw + (y - 1) * (W + 1) + 1 : nullptr;
+         for (int x = 0; x < W; x++)
+         {
+            int a = x ? px[x - 1] : 0, b = up ? up[x] : 0, c = (x && up) ? up[x - 1] : 0;
+            if (ft == 1)
+               px[x] += a;
+            else if (ft == 2)
+               px[x] += b;
+            else if (ft == 3)
+               px[x] += (a + b) / 2;
+            else if (ft == 4)
+            {
+               int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+               px[x] += (pa <= pb && pa <= pc) ? a : pb <= pc ? b : c;
+            }
+         }
+      }
+      // packed as W x H for shrinkPicture
+      for (int y = 0; y < H; y++)
+         memmove(raw + y * W, raw + y * (W + 1) + 1, W);
+      shrinkPicture(raw, pal, out);
+   }
+   free(png);
+   free(idat);
+   free(raw);
+   return ok;
+}
+
+void loadThumb(CartEntry &e)
+{
+   e.thumbState = -1;
+   if (!e.thumb)
+      e.thumb = (uint8_t *)psram(TW * TH);
+   if (!e.thumb)
+      return;
+   char p[96];
+   thumbPath(p, sizeof(p), e.name);
+   File f = files->open(p, "r");
+   if (f)
+   {
+      bool ok = f.read(e.thumb, TW * TH) == TW * TH;
+      f.close();
+      if (ok)
+      {
+         e.thumbState = 1;
+         return;
+      }
+   }
+   if (e.picture)
+   {
+      snprintf(p, sizeof(p), "%s/%s.lsc.png", dir, e.name);
+      if (thumbFromPng(p, e.thumb))
+      {
+         e.thumbState = 1;
+         // kept, so it is not decoded again
+         char d[96];
+         snprintf(d, sizeof(d), "%s/.thumbs", dir);
+         files->mkdir(d);
+         thumbPath(p, sizeof(p), e.name);
+         File o = files->open(p, "w");
+         if (o)
+         {
+            o.write(e.thumb, TW * TH);
+            o.close();
+         }
+      }
+   }
+}
+
+void scanCarts()
+{
+   cartsStale = false;
+   if (!carts)
+      carts = (CartEntry *)psram(64 * sizeof(CartEntry));
+   if (!carts || !files)
+      return;
+   for (int k = 0; k < nCarts; k++)
+      free(carts[k].thumb);
+   nCarts = 0;
+   File d = files->open(dir);
+   if (!d || !d.isDirectory())
+      return;
+   for (File f = d.openNextFile(); f && nCarts < 64; f = d.openNextFile())
+   {
+      const char *nm = f.name();
+      const char *b = strrchr(nm, '/');
+      b = b ? b + 1 : nm;
+      if (b[0] == '.' || f.isDirectory() || !f.size())
+         continue;
+      char base[40];
+      snprintf(base, sizeof(base), "%s", b);
+      char *e = strstr(base, ".lsc");
+      if (!e)
+         continue;
+      bool png = !strcmp(e, ".lsc.png");
+      if (!png && strcmp(e, ".lsc"))
+         continue;
+      *e = 0;
+      int k = 0;
+      while (k < nCarts && strcmp(carts[k].name, base))
+         k++;
+      if (k == nCarts)
+      {
+         memset(&carts[k], 0, sizeof(CartEntry));
+         snprintf(carts[k].name, sizeof(carts[k].name), "%s", base);
+         nCarts++;
+      }
+      if (png)
+         carts[k].picture = true;
+      else
+         carts[k].text = true;
+   }
+   // by name
+   for (int i = 1; i < nCarts; i++)
+      for (int j = i; j > 0 && strcmp(carts[j - 1].name, carts[j].name) > 0; j--)
+      {
+         CartEntry t = carts[j];
+         carts[j] = carts[j - 1];
+         carts[j - 1] = t;
+      }
+   if (cartSel >= nCarts)
+      cartSel = nCarts ? nCarts - 1 : 0;
+}
+
+void openCart(bool andRun)
+{
+   if (!nCarts)
+      return;
+   if (dirty && millis() > dropArmed)
+   {
+      dropArmed = millis() + 4000;
+      flashError("%s HAS CHANGES NOT SAVED: AGAIN TO DROP THEM, ^S TO SAVE", cartName);
+      return;
+   }
+   dropArmed = 0;
+   CartEntry &e = carts[cartSel];
+   // the text when there is one (what is edited), else the picture
+   char n[48];
+   snprintf(n, sizeof(n), "%s%s", e.name, e.text ? ".lsc" : ".lsc.png");
+   if (loadCart(n))
+   {
+      tab = T_CODE;
+      if (andRun)
+         run();
+   }
+}
+
+void deleteCart()
+{
+   if (!nCarts)
+      return;
+   CartEntry &e = carts[cartSel];
+   if (millis() > deleteArmed)
+   {
+      deleteArmed = millis() + 4000;
+      flashError("DELETE %s? DEL AGAIN TO DELETE IT", e.name);
+      return;
+   }
+   deleteArmed = 0;
+   const char *ext[4] = {"%s/%s.lsc", "%s/%s.lsc.png", "%s/.%s.bin", "%s/.thumbs/%s.th"};
+   char p[96];
+   for (auto x : ext)
+   {
+      snprintf(p, sizeof(p), x, dir, e.name);
+      if (files->exists(p))
+         files->remove(p);
+   }
+   flash("%s DELETED", e.name);
+   cartsStale = true;
+}
+
+void cartHit(int x, int y, int k)
+{
+   if (k >= nCarts)
+      return;
+   if (k == cartSel)
+      openCart(false);
+   else
+      cartSel = k;
+}
+void cartOpenHit(int, int, int) { openCart(false); }
+void cartRunHit(int, int, int) { openCart(true); }
+void cartDeleteHit(int, int, int) { deleteCart(); }
+void cartPageHit(int, int, int d)
+{
+   int pages = (nCarts + 8) / 9;
+   cartPage = (cartPage + d + (pages ? pages : 1)) % (pages ? pages : 1);
+   cartSel = cartPage * 9;
+}
+
+void cartsView()
+{
+   if (cartsStale)
+      scanCarts();
+   uFill(0, 10, W - 1, 231, 1);
+   if (!files)
+   {
+      uText("NO STORAGE ON THIS BOARD", 150, 110, 11);
+      status("", "");
+      return;
+   }
+   if (!nCarts)
+      uText("NO CARTS YET: NEW NAME IN THE SHELL", 130, 110, 5);
+   cartPage = cartSel / 9;
+   for (int i = 0; i < 9; i++)
+   {
+      int k = cartPage * 9 + i;
+      if (k >= nCarts)
+         break;
+      CartEntry &e = carts[k];
+      int x = 14 + (i % 3) * 130, y = 16 + (i / 3) * 70;
+      if (e.thumbState == 0)
+         loadThumb(e);
+      bool on = k == cartSel;
+      rectfill(x - 3, y - 3, x + TW + 2, y + TH + 10, on ? 17 : 2);
+      if (e.thumbState == 1)
+      {
+         const uint8_t *t = e.thumb;
+         for (int j = 0; j < TH; j++)
+            for (int q = 0; q < TW; q++)
+               pset(x + q, y + j, t[j * TW + q]);
+      }
+      else
+      {
+         rectfill(x, y, x + TW - 1, y + TH - 1, 27);
+         char up[40];
+         snprintf(up, sizeof(up), "%s", e.name);
+         for (char *c = up; *c; c++)
+            *c = toupper(*c);
+         text(up, x + (TW - (int)strlen(up) * 4) / 2, y + 27, 29);
+      }
+      textL(e.name, x, y + TH + 2, on ? 1 : 6);
+      if (!strcmp(e.name, cartName))
+         uText("OPEN", x + TW - 15, y + TH + 2, on ? 1 : 21);
+      hit(x - 3, y - 3, x + TW + 2, y + TH + 10, cartHit, nullptr, nullptr, k);
+   }
+   int pages = (nCarts + 8) / 9;
+   button(14, 222, 30, "OPEN", false, cartOpenHit);
+   button(48, 222, 30, "RUN", false, cartRunHit);
+   button(82, 222, 34, "DELETE", false, cartDeleteHit);
+   if (pages > 1)
+   {
+      button(300, 222, 12, "<", false, cartPageHit, -1);
+      char t[24];
+      snprintf(t, sizeof(t), "%d/%d", cartPage + 1, pages);
+      uText(t, 318, 224, 5);
+      button(340, 222, 12, ">", false, cartPageHit, 1);
+   }
+   char left[64];
+   snprintf(left, sizeof(left), "%d CARTS", nCarts);
+   status(left, "TAP: CHOOSE, AGAIN: OPEN  ^R RUN");
+}
+
+void cartsKey(uint8_t code, char ch, uint8_t mods)
+{
+   if (code == KEY_LEFT && cartSel > 0)
+      cartSel--;
+   else if (code == KEY_RIGHT && cartSel < nCarts - 1)
+      cartSel++;
+   else if (code == KEY_UP && cartSel >= 3)
+      cartSel -= 3;
+   else if (code == KEY_DOWN && cartSel + 3 < nCarts)
+      cartSel += 3;
+   else if (code == KEY_ENTER)
+      openCart(false);
+   else if (code == KEY_DELETE || code == KEY_BACKSPACE)
+      deleteCart();
+}
+
+// ======================================================================
+// undo, save (keys and buttons), and the help screen (Ctrl+H, ?)
+// ======================================================================
+void undoHit(int, int, int)
+{
+   bool done = tab == T_CODE    ? undoCode()
+               : tab == T_SPRITE ? undoData(D_SHEET)
+               : tab == T_META   ? undoData(D_META)
+               : tab == T_MAP    ? undoData(D_MAP)
+               : tab == T_PAL    ? undoData(D_PAL)
+                                 : false;
+   flash(done ? "UNDONE" : "NOTHING TO UNDO");
+}
+
+void saveHit(int, int, int)
+{
+   if (cartName[0])
+      saveCart(cartName, false);
+   else
+   {
+      tab = T_SHELL;
+      say(11, "the cart has no name yet: save NAME");
+   }
+}
+
+const char *HELP_ALL[] = {
+    "EVERYWHERE",
+    "^R OR ^A    RUN THE CART (THE GREEN BUTTON TOO)",
+    "^B          CHECK THE CODE, NO COMPILING",
+    "^S ^Z       SAVE, UNDO (THE BUTTONS TOO)",
+    "^T          THE NEXT TAB (SHIFT: THE ONE BEFORE)",
+    "^W          THE SCREEN DOUBLED, OR A 1:1 WINDOW",
+    "^H ?        THIS HELP; TYPE TO FIND A LINE",
+    "ESC         THE SHELL AND BACK; STOPS A GAME",
+    "PLAYING     P PAUSE, N A FRAME, F THE FRAME TIME",
+    "",
+};
+const char *HELP_CODE[] = {
+    "CODE",
+    "TAB         COMPLETES A NAME; AGAIN: THE NEXT",
+    "SHIFT+ARROWS SELECT; ^E ALL",
+    "^C ^X ^V    COPY CUT PASTE (A LINE, NOTHING SELECTED)",
+    "^D          THE LINE TWICE",
+    "^F ^N ^G    FIND, FIND THE NEXT, GO TO A LINE",
+    "^UP ^DOWN   A PAGE; ^LEFT ^RIGHT A WORD",
+    "TAB, SHIFT+TAB ON A SELECTION: INDENT, UNINDENT",
+    "WATCH(\"X\", X) SHOWS A VALUE WHILE PLAYING",
+    "",
+};
+const char *HELP_SPRITE[] = {
+    "SPRITE",
+    "ARROWS      THE SPRITE; SHIFT+ARROWS THE COLOUR",
+    "^ARROWS     THE PIXEL CURSOR; SPACE PAINTS THERE",
+    "1-6         PENCIL FILL LINE RECT OVAL PICK",
+    "H V         FLIP; Z ONE SPRITE OR 2X2; DEL CLEAR",
+    "^C ^V       COPY, PASTE A SPRITE (ANOTHER CART TOO)",
+    "",
+};
+const char *HELP_META[] = {
+    "META",
+    "TAP A CELL, THEN A SPRITE OF THE SHEET",
+    "ARROWS      THE CELL; SHIFT+ARROWS THE META SPRITE",
+    "1-5         THE SHAPE; DEL EMPTIES A CELL",
+    "",
+};
+const char *HELP_MAP[] = {
+    "MAP",
+    "ARROWS      SCROLL (SHIFT: FASTER); Q W TILE ROWS",
+    "1-4         DRAW FILL PICK SELECT",
+    "M           THE WHOLE MAP: TAP TO GO THERE",
+    "SELECT      DRAG A BOX; ^C COPY; ^V PASTES AT THE CURSOR",
+    "",
+};
+const char *HELP_PAL[] = {
+    "PAL",
+    "ARROWS      THE COLOUR",
+    "SHIFT+UP/DOWN R G B; SHIFT+LEFT/RIGHT LESS, MORE",
+    "",
+};
+const char *HELP_SHELL[] = {
+    "SHELL",
+    "TYPE HELP FOR THE COMMANDS; UP DOWN: THE LAST ONES",
+    "",
+};
+const char *HELP_CARTS[] = {
+    "CARTS",
+    "ARROWS      CHOOSE; ENTER OPEN; ^R OPEN AND RUN",
+    "DEL         DELETE (TWICE TO BE SURE)",
+    "",
+};
+
+int helpTop = 0;
+char helpFind[24] = "";
+static char helpLines[120][100];
+int nHelpLines = 0;
+
+void helpAdd(const char *t)
+{
+   if (nHelpLines >= 120)
+      return;
+   if (helpFind[0] && t[0])
+   {
+      // a line with the words typed (any case)
+      bool found = false;
+      int fn = strlen(helpFind);
+      for (const char *p = t; *p && !found; p++)
+         found = !strncasecmp(p, helpFind, fn);
+      if (!found)
+         return;
+   }
+   snprintf(helpLines[nHelpLines++], sizeof(helpLines[0]), "%s", t);
+}
+
+void helpBuild()
+{
+   nHelpLines = 0;
+   const char **tabHelp = nullptr;
+   int n = 0;
+#define HELP_OF(a) (tabHelp = a, n = sizeof(a) / sizeof(a[0]))
+   switch (tab)
+   {
+   case T_CODE: HELP_OF(HELP_CODE); break;
+   case T_SPRITE: HELP_OF(HELP_SPRITE); break;
+   case T_META: HELP_OF(HELP_META); break;
+   case T_MAP: HELP_OF(HELP_MAP); break;
+   case T_PAL: HELP_OF(HELP_PAL); break;
+   case T_CARTS: HELP_OF(HELP_CARTS); break;
+   default: HELP_OF(HELP_SHELL); break;
+   }
+#undef HELP_OF
+   for (int k = 0; k < n; k++)
+      helpAdd(tabHelp[k]);
+   for (auto t : HELP_ALL)
+      helpAdd(t);
+   helpAdd("THE BUILT-INS");
+   for (int k = 0; k < N_BUILTIN_SIGS; k++)
+   {
+      char t[100];
+      snprintf(t, sizeof(t), "%s(%s)  %s", BUILTIN_SIGS[k].name, BUILTIN_SIGS[k].params, BUILTIN_SIGS[k].what);
+      helpAdd(t);
+   }
+}
+
+void helpHit(int, int, int)
+{
+   helpOpen = !helpOpen;
+   helpTop = 0;
+   helpFind[0] = 0;
+}
+
+void helpView()
+{
+   helpBuild();
+   uFill(0, 10, W - 1, 231, 1);
+   const int rows = 30;
+   if (helpTop > nHelpLines - rows)
+      helpTop = nHelpLines - rows;
+   if (helpTop < 0)
+      helpTop = 0;
+   for (int r = 0; r < rows && helpTop + r < nHelpLines; r++)
+   {
+      const char *t = helpLines[helpTop + r];
+      bool head = t[0] && !strchr(t, ' ') ? true : !strcmp(t, "THE BUILT-INS");
+      if (head)
+         uText(t, 6, 14 + r * 7, 17);
+      else
+         textL(t, 6, 14 + r * 7, U(strchr(t, '(') && strchr(t, ')') && t[0] >= 'a' ? 22 : 6));
+   }
+   char left[64];
+   snprintf(left, sizeof(left), "HELP  FIND: %s", helpFind[0] ? helpFind : "(TYPE)");
+   status(left, "ARROWS SCROLL  ESC CLOSES");
+}
+
+void helpKey(uint8_t code, char ch)
+{
+   int n = strlen(helpFind);
+   if (code == KEY_ESC)
+      helpOpen = false;
+   else if (code == KEY_UP)
+      helpTop--;
+   else if (code == KEY_DOWN)
+      helpTop++;
+   else if (code == KEY_PAGEUP)
+      helpTop -= 25;
+   else if (code == KEY_PAGEDOWN)
+      helpTop += 25;
+   else if (code == KEY_BACKSPACE)
+   {
+      if (n)
+         helpFind[n - 1] = 0;
+      helpTop = 0;
+   }
+   else if (ch >= 32 && ch < 127 && n < (int)sizeof(helpFind) - 1)
+   {
+      helpFind[n] = ch;
+      helpFind[n + 1] = 0;
+      helpTop = 0;
+   }
+}
+
 void handleKey(const KeyEv &k)
 {
    if (isPlaying)
    {
+      if (k.down && !(k.mods & KMOD_CTRL) && k.code == KEY_A + ('p' - 'a'))
+      {
+         paused = !paused;
+         return;
+      }
+      if (k.down && !(k.mods & KMOD_CTRL) && k.code == KEY_A + ('n' - 'a'))
+      {
+         if (paused)
+            stepOne = true;
+         return;
+      }
+      if (k.down && !(k.mods & KMOD_CTRL) && k.code == KEY_A + ('f' - 'a'))
+      {
+         console.showStats(!console.statsShown());
+         return;
+      }
       int b = buttonOf(k.code);
       if (b >= 0)
       {
@@ -3322,6 +4458,14 @@ void handleKey(const KeyEv &k)
    if (!k.down)
       return;
    bool ctrl = k.mods & KMOD_CTRL;
+   if (helpOpen)
+   {
+      if (ctrl && k.code == KEY_A + ('h' - 'a'))
+         helpOpen = false;
+      else
+         helpKey(k.code, k.ch);
+      return;
+   }
    if (promptKind != P_NONE)
    {
       promptKey(k.code, k.ch);
@@ -3332,7 +4476,10 @@ void handleKey(const KeyEv &k)
       char c = k.code >= KEY_A && k.code <= KEY_Z ? 'a' + (k.code - KEY_A) : 0;
       if (c == 'r' || c == 'a')
       {
-         run();
+         if (tab == T_CARTS)
+            openCart(true);
+         else
+            run();
          return;
       }
       if (c == 'b')
@@ -3348,13 +4495,12 @@ void handleKey(const KeyEv &k)
       }
       if (c == 's')
       {
-         if (cartName[0])
-            saveCart(cartName, false);
-         else
-         {
-            tab = T_SHELL;
-            say(11, "the cart has no name yet: save NAME");
-         }
+         saveHit(0, 0, 0);
+         return;
+      }
+      if (c == 'h')
+      {
+         helpHit(0, 0, 0);
          return;
       }
       if (c == 't')
@@ -3365,13 +4511,7 @@ void handleKey(const KeyEv &k)
       }
       if (c == 'z')
       {
-         bool done = tab == T_CODE    ? undoCode()
-                     : tab == T_SPRITE ? undoData(D_SHEET)
-                     : tab == T_META   ? undoData(D_META)
-                     : tab == T_MAP    ? undoData(D_MAP)
-                     : tab == T_PAL    ? undoData(D_PAL)
-                                       : false;
-         flash(done ? "UNDONE" : "NOTHING TO UNDO");
+         undoHit(0, 0, 0);
          return;
       }
    }
@@ -3408,6 +4548,9 @@ void handleKey(const KeyEv &k)
    case T_PAL:
       palKey(k.code, k.ch, k.mods);
       break;
+   case T_CARTS:
+      cartsKey(k.code, k.ch, k.mods);
+      break;
    case T_SHELL:
       if (!ctrl)
          shellKey(k.code, k.ch);
@@ -3419,7 +4562,15 @@ void render()
 {
    nHits = 0;
    noClip();
+   uiIdentity = tab == T_CARTS && !helpOpen;
    mapUiColours();
+   if (helpOpen)
+   {
+      helpView();
+      topbar();
+      presentIde();
+      return;
+   }
    switch (tab)
    {
    case T_CODE:
@@ -3442,6 +4593,9 @@ void render()
       break;
    case T_MUSIC:
       soundView(true);
+      break;
+   case T_CARTS:
+      cartsView();
       break;
    default:
       shellView();
@@ -3493,7 +4647,7 @@ bool Ide::begin(PresentFunction present, fs::FS *fs, const char *folder, const c
          File h = files->open(p, "w");
          if (h)
          {
-            h.print("livescript cart 1\ntitle Hello\n");
+            h.print("livescript cart 2\ntitle Hello\n");
             h.print(HELLO_BODY);
             h.close();
             say(21, "wrote %s: the game loop in a few lines", p);
@@ -3533,6 +4687,34 @@ bool Ide::begin(PresentFunction present, fs::FS *fs, const char *folder, const c
    }
    if (!loaded)
       newCart("untitled");
+   if (files && network)
+   {
+      char wp[64], ssid[40] = "", pass[64] = "";
+      snprintf(wp, sizeof(wp), "%s/.wifi", dir);
+      File f = files->open(wp, "r");
+      if (f)
+      {
+         String a = f.readStringUntil('\n'), b = f.readStringUntil('\n');
+         f.close();
+         snprintf(ssid, sizeof(ssid), "%s", a.c_str());
+         snprintf(pass, sizeof(pass), "%s", b.c_str());
+         if (ssid[0] && network(ssid, pass, netStatus, sizeof(netStatus)))
+            say(21, "wifi: the carts are at %s", netStatus);
+         else if (ssid[0])
+            say(11, "wifi: %s", netStatus);
+      }
+   }
+   if (files)
+   {
+      char p[64];
+      autosavePath(p, sizeof(p), "lsc");
+      if (files->exists(p))
+      {
+         say(17, "changes not saved were kept before the board stopped:");
+         say(17, "type recover to get them back");
+         flash("CHANGES NOT SAVED WERE KEPT: TYPE RECOVER IN THE SHELL");
+      }
+   }
    return true;
 }
 
@@ -3622,6 +4804,31 @@ void Ide::loop()
    }
    if (isPlaying)
       repeating = false;
+   if (isPlaying && paused)
+   {
+      // paused: the frame stays, PAUSED on it; N plays one frame
+      static bool banner = false;
+      if (stepOne)
+      {
+         stepOne = false;
+         console.update();
+         console.draw();
+         banner = false;
+      }
+      if (!banner)
+      {
+         gfx::noClip();
+         gfx::rectfill(160, 112, 239, 126, 1);
+         gfx::rect(160, 112, 239, 126, 7);
+         gfx::text("PAUSED  N: A FRAME", 164, 117, 17);
+         console.present();
+         banner = true;
+      }
+      if (!console.running())
+         paused = false;
+      vTaskDelay(5);
+      return;
+   }
    if (isPlaying)
    {
       bool drew = console.tick();
@@ -3638,8 +4845,13 @@ void Ide::loop()
          vTaskDelay(1);
       return;
    }
-   static uint32_t lastFrame = 0;
+   static uint32_t lastFrame = 0, lastAutosave = 0;
    uint32_t now = millis();
+   if (now - lastAutosave > 60000)
+   {
+      lastAutosave = now;
+      autosave();
+   }
    if (now - lastFrame < 33)
    {
       vTaskDelay(1);
@@ -3654,5 +4866,7 @@ void Ide::loop()
 
 bool Ide::playing() const { return isPlaying; }
 void Ide::setScaler(bool (*fn)(int)) { scaler = fn; }
+void Ide::setNetwork(NetworkFunction fn) { network = fn; }
+void Ide::filesChanged() { cartsStale = true; }
 int Ide::scale() const { return screenScale; }
 } // namespace lsc

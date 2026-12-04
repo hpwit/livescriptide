@@ -12,7 +12,7 @@ You need a MaTouch 7" with the **MatouchIDE** sketch from [livescriptide](https:
 
 **Flashing the sketch** (once): open `examples/MatouchIDE` in the Arduino IDE, choose *ESP32S3 Dev Module*, PSRAM *OPI PSRAM*, Flash Size *16MB*, Partition Scheme *16M Flash (3MB APP/9.9MB FATFS)*, and upload. It needs ESPLiveScript2, the modified LovyanGFX and ESP32\_USB\_Host\_HID (see the README).
 
-**The console** is a screen of 400 x 240 pixels with 256 colours, a sheet of 1,024 sprites of 8 x 8 pixels, a tile map and 6 buttons. A **cart** holds all of it: the code, the sprites, the map, the palette.
+**The console** is a screen of 400 x 240 pixels with 256 colours, a sheet of 1,024 sprites of 16 x 16 pixels, a tile map and 6 buttons. A **cart** holds all of it: the code, the sprites, the map, the palette.
 
 **The IDE** has seven tabs along the top. Touch a tab's name, or press Ctrl+T to go to the next one.
 
@@ -145,7 +145,7 @@ Try: change `btnp(4)` to `btn(4)` and hold Z. The colour changes every frame ins
 
 ## Step 3: a sprite that walks
 
-A sprite is an 8 x 8 picture in the cart's sheet, numbered 0 to 1023; colour 0 is transparent. You draw them in the SPRITE tab and show them with `spr(n, x, y)`.
+A sprite is a 16 x 16 picture in the cart's sheet, numbered 0 to 1023; colour 0 is transparent. You draw them in the SPRITE tab and show them with `spr(n, x, y)`.
 
 **Draw two sprites:**
 
@@ -202,7 +202,7 @@ void draw()
 
 Ctrl+S saves the cart with its sprites: the code, the sheet, the map and the palette are one file.
 
-**Bigger than 8 x 8: meta sprites.** A character of 16 x 16 pixels is 4 sprites, a boss of 32 x 32 is 16. The META tab groups up to 16 sprites into a **meta sprite**, numbered 0 to 63, in one of five shapes: 16x1, 8x2, 4x4, 2x8 or 1x16. Choose its shape, then tap one of its cells and a sprite in the sheet below; the next cell is selected, so you can tap the sprites one after another. Any sprites can be used, from anywhere in the sheet, and a cell left at 0 stays empty: a 16 x 16 character is a 4x4 meta sprite with its top left 2 x 2 cells filled. FROM SHEET fills every cell from a block of the sheet, starting at the sprite you picked last. In the code, `mspr(m, x, y)` draws meta sprite m with its top left corner at (x, y), and `msprx(m, x, y, flip)` draws it mirrored.
+**Bigger than 16 x 16: meta sprites.** A sprite is 16 x 16 pixels: a character of 32 x 32 is 4 sprites, a boss of 64 x 64 is 16. The META tab groups up to 16 sprites into a **meta sprite**, numbered 0 to 63, in one of five shapes: 16x1, 8x2, 4x4, 2x8 or 1x16. Choose its shape, then tap one of its cells and a sprite in the sheet below; the next cell is selected, so you can tap the sprites one after another. Any sprites can be used, from anywhere in the sheet, and a cell left at 0 stays empty: a 32 x 32 character is a 4x4 meta sprite with its top left 2 x 2 cells filled. FROM SHEET fills every cell from a block of the sheet, starting at the sprite you picked last. In the code, `mspr(m, x, y)` draws meta sprite m with its top left corner at (x, y), and `msprx(m, x, y, flip)` draws it mirrored.
 
 ## Step 4: going round with sin and cos
 
@@ -249,9 +249,10 @@ void draw()
    // the middle of HELLO: 5 letters of 8 pixels, 10 pixels high
    float cx = tx + 20;
    float cy = ty + 5;
-   // round it at 40 pixels: cos() and sin() take the angle in radians
-   float sx = cx + cos(angle) * 40 - 4;
-   float sy = cy + sin(angle) * 40 - 4;
+   // round it at 48 pixels: cos() and sin() take the angle in radians;
+   // - 8 puts the middle of the 16x16 sprite on the point
+   float sx = cx + cos(angle) * 48 - 8;
+   float sy = cy + sin(angle) * 48 - 8;
    // sprites 1 and 2 in turn, 8 frames each: it bounces
    int f = 1 + (frame() / 8) % 2;
    spr(f, sx, sy);
@@ -260,9 +261,9 @@ void draw()
 }
 ```
 
-`textbig(words, x, y, colour, k)` writes k times bigger: each letter is then 4k pixels wide and 5k high. The `- 4` centres the 8 x 8 sprite on its point. `textn(number, x, y, colour)` writes a number.
+`textbig(words, x, y, colour, k)` writes k times bigger: each letter is then 4k pixels wide and 5k high. The `- 8` puts the middle of the 16 x 16 sprite on its point. `textn(number, x, y, colour)` writes a number.
 
-Try: `* 40` to `* 80` for a wider circle; `sin(angle * 2)` in `sy` for a figure of eight; `turn = 0.2` for a fast one.
+Try: `* 48` to `* 96` for a wider circle; `sin(angle * 2)` in `sy` for a figure of eight; `turn = 0.2` for a fast one.
 
 ## Step 5: a map, flags and a camera
 
@@ -272,17 +273,18 @@ A map is a grid of cells, each holding a sprite number (0 = empty): the level of
 
 1. Start from step 3's cart (it has the walking sprites 1 and 2), or `new step5` and draw them again.
 2. In SPRITE, draw sprite 16, grass on top of earth, and sprite 17, earth. For each, tick the first FLAGS box (flag 0, the red one) under the palette.
-3. In the shell: `mapsize 64 30`. The map is now 64 cells wide and 30 high: 512 x 240 pixels, wider than the screen.
-4. In MAP, touch tile 16 in the strip at the bottom, choose DRAW, and draw the ground across row 24 with your finger; tile 17 fills below it (FILL works too). Leave two holes, and add a few platforms higher up. The arrows scroll the map.
+3. In the shell: `mapsize 64 15`. The map is now 64 tiles wide and 15 high, each tile 16 x 16 pixels: 1024 x 240 pixels, as high as the screen and much wider.
+4. In MAP, touch tile 16 in the strip at the bottom, choose DRAW, and draw the ground across row 12 with your finger; tile 17 fills below it (FILL works too). Leave two holes, and add a few platforms higher up. The arrows scroll the map.
 
 ```c
 // step 5: a map, flags and a camera
 // Tiles 16 (grass) and 17 (earth) have flag 0 set in the SPRITE tab:
 // fget(tile) & 1 says "solid". The level is drawn in the MAP tab.
+// A tile is 16 x 16 pixels: the map's 64 x 15 cells are 1024 x 240.
 #define LW 64
-#define LH 30
+#define LH 15
 
-float px = 16;
+float px = 32;
 float py = 160;
 float vy = 0;
 int face = 1;
@@ -292,8 +294,8 @@ float camX = 0;
 // is the map solid at this point (in pixels)?
 int solidAt(float x, float y)
 {
-   int tx = x / 8;
-   int ty = y / 8;
+   int tx = x / 16;
+   int ty = y / 16;
    return fget(mget(tx, ty)) & 1;
 }
 
@@ -307,46 +309,46 @@ void update()
    float nx = px;
    if (btn(0))
    {
-      nx = px - 1.5;
+      nx = px - 2.5;
       face = -1;
    }
    if (btn(1))
    {
-      nx = px + 1.5;
+      nx = px + 2.5;
       face = 1;
    }
-   if (solidAt(nx + 1, py + 4) == 0 && solidAt(nx + 6, py + 4) == 0)
+   if (solidAt(nx + 2, py + 8) == 0 && solidAt(nx + 13, py + 8) == 0)
       px = nx;
    // falling, and landing on the top of a solid tile
-   vy = vy + 0.3;
-   if (vy > 5)
-      vy = 5;
+   vy = vy + 0.4;
+   if (vy > 8)
+      vy = 8;
    float ny = py + vy;
    onGround = 0;
-   if (vy > 0 && (solidAt(px + 2, ny + 8) || solidAt(px + 5, ny + 8)))
+   if (vy > 0 && (solidAt(px + 4, ny + 16) || solidAt(px + 11, ny + 16)))
    {
-      int row = (ny + 8) / 8;
-      ny = row * 8 - 8;
+      int row = (ny + 16) / 16;
+      ny = row * 16 - 16;
       vy = 0;
       onGround = 1;
    }
    py = ny;
    // jumping, only from the ground
    if (onGround && btnp(4))
-      vy = -4.5;
+      vy = -7;
    // fell in a hole: back to the start
-   if (py > LH * 8)
+   if (py > LH * 16)
    {
-      px = 16;
+      px = 32;
       py = 160;
       vy = 0;
    }
    // the camera follows, without showing past the map's edges
-   camX = px - 196;
+   camX = px - 192;
    if (camX < 0)
       camX = 0;
-   if (camX > LW * 8 - 400)
-      camX = LW * 8 - 400;
+   if (camX > LW * 16 - 400)
+      camX = LW * 16 - 400;
 }
 
 void draw()
@@ -365,8 +367,8 @@ void draw()
 
 Three ideas carry every platform game:
 
-- **Pixels to cells:** a cell is 8 pixels, so the cell under pixel (x, y) is (x / 8, y / 8). `solidAt()` asks the map and the flags at any pixel.
-- **Gravity:** `vy` grows by 0.3 each frame, up to 5. When the feet would enter a solid cell, the player is put on top of it and `vy` goes back to 0. A jump is just `vy = -4.5`.
+- **Pixels to cells:** a tile is 16 pixels, so the cell under pixel (x, y) is (x / 16, y / 16). `solidAt()` asks the map and the flags at any pixel. The player is 16 x 16 too: its feet are at `py + 16`, its sides at `px + 2` and `px + 13`.
+- **Gravity:** `vy` grows by 0.4 each frame, up to 8. When the feet would enter a solid cell, the player is put on top of it and `vy` goes back to 0. A jump is just `vy = -7`: about 60 pixels high, nearly 4 tiles.
 - **The camera:** `camera(camX, 0)` moves everything drawn after it, so the world is drawn at its own coordinates and the screen shows the part around the player. `camera(0, 0)` before the text keeps it fixed on the screen.
 
 The game can change its map with `mset(x, y, tile)`, to pick up a coin for instance. Escape puts the map back as it was saved.
@@ -388,7 +390,7 @@ This is step 5's game, the same map and sprites, rewritten with a `Player` and s
 // step 5b: the player and the enemies as structs
 // The same map as step 5. Sprite 3 is an enemy; stomp on it.
 #define LW 64
-#define LH 30
+#define LH 15
 #define MAXE 6
 
 // everything one player is, in one place
@@ -417,14 +419,14 @@ float camX = 0;
 
 int solidAt(float x, float y)
 {
-   int tx = x / 8;
-   int ty = y / 8;
+   int tx = x / 16;
+   int ty = y / 16;
    return fget(mget(tx, ty)) & 1;
 }
 
 void resetPlayer(Player *p)
 {
-   p->x = 16;
+   p->x = 32;
    p->y = 160;
    p->vy = 0;
    p->face = 1;
@@ -437,9 +439,9 @@ void init()
    // the enemies, on the ground and the platforms
    for (int k = 0; k < MAXE; k++)
    {
-      enemies[k].x = 60 + k * 70;
+      enemies[k].x = 120 + k * 140;
       enemies[k].y = 0;
-      enemies[k].vx = 0.5;
+      enemies[k].vx = 0.8;
       enemies[k].alive = 1;
    }
 }
@@ -447,15 +449,15 @@ void init()
 // falls, and lands on the top of a solid tile; 1 when it stands
 int fall(float x, float *y, float *vy)
 {
-   *vy = *vy + 0.3;
-   if (*vy > 5)
-      *vy = 5;
+   *vy = *vy + 0.4;
+   if (*vy > 8)
+      *vy = 8;
    float ny = *y + *vy;
    int landed = 0;
-   if (*vy > 0 && (solidAt(x + 2, ny + 8) || solidAt(x + 5, ny + 8)))
+   if (*vy > 0 && (solidAt(x + 4, ny + 16) || solidAt(x + 11, ny + 16)))
    {
-      int row = (ny + 8) / 8;
-      ny = row * 8 - 8;
+      int row = (ny + 16) / 16;
+      ny = row * 16 - 16;
       *vy = 0;
       landed = 1;
    }
@@ -468,38 +470,38 @@ void updatePlayer(Player *p)
    float nx = p->x;
    if (btn(0))
    {
-      nx = p->x - 1.5;
+      nx = p->x - 2.5;
       p->face = -1;
    }
    if (btn(1))
    {
-      nx = p->x + 1.5;
+      nx = p->x + 2.5;
       p->face = 1;
    }
-   if (solidAt(nx + 1, p->y + 4) == 0 && solidAt(nx + 6, p->y + 4) == 0)
+   if (solidAt(nx + 2, p->y + 8) == 0 && solidAt(nx + 13, p->y + 8) == 0)
       p->x = nx;
    p->onGround = fall(p->x, &p->y, &p->vy);
    if (p->onGround && btnp(4))
-      p->vy = -4.5;
-   if (p->y > LH * 8)
+      p->vy = -7;
+   if (p->y > LH * 16)
       resetPlayer(p);
 }
 
 void updateEnemy(Enemy *e)
 {
    // they walk, and turn at a wall or at the edge of a drop
-   float ahead = e->x + 8;
+   float ahead = e->x + 16;
    if (e->vx < 0)
       ahead = e->x - 1;
-   if (solidAt(ahead, e->y + 4) || solidAt(ahead, e->y + 9) == 0)
+   if (solidAt(ahead, e->y + 8) || solidAt(ahead, e->y + 18) == 0)
       e->vx = 0 - e->vx;
    else
       e->x = e->x + e->vx;
    if (e->y < 1)
    {
       // the first frames: they drop onto the ground below them
-      while (solidAt(e->x + 4, e->y + 8) == 0 && e->y < LH * 8)
-         e->y = e->y + 8;
+      while (solidAt(e->x + 8, e->y + 16) == 0 && e->y < LH * 16)
+         e->y = e->y + 16;
    }
 }
 
@@ -513,13 +515,13 @@ void update()
          updateEnemy(&enemies[k]);
          float dx = player.x - enemies[k].x;
          float dy = player.y - enemies[k].y;
-         if (dx > -7 && dx < 7 && dy > -8 && dy < 7)
+         if (dx > -14 && dx < 14 && dy > -16 && dy < 14)
          {
-            if (player.vy > 0 && dy < -2)
+            if (player.vy > 0 && dy < -4)
             {
                // stomped: it is gone, the player bounces
                enemies[k].alive = 0;
-               player.vy = -3;
+               player.vy = -5;
                player.score = player.score + 100;
             }
             else
@@ -527,11 +529,11 @@ void update()
          }
       }
    }
-   camX = player.x - 196;
+   camX = player.x - 192;
    if (camX < 0)
       camX = 0;
-   if (camX > LW * 8 - 400)
-      camX = LW * 8 - 400;
+   if (camX > LW * 16 - 400)
+      camX = LW * 16 - 400;
 }
 
 void draw()
@@ -938,23 +940,23 @@ Send a .lsc.png as a file. Websites and chat apps that recompress pictures drop 
 ### The .lsc text
 
 ```
-livescript cart 1
+livescript cart 2
 title Blocks
 __code__
 ...the code, as you typed it...
 __pal__
 000000 14121d 2b2838 ...        256 colours as RRGGBB, 16 a line
 __gfx__
-0000000101010100...             one line a row of the sheet, 2 hex digits a pixel
+0000000101010100...             one line a row of the 512 x 512 sheet, 2 hex digits a pixel
 __flags__
 0000000102...                   one line for 32 sprites, 2 hex digits each
 __meta__
 03 4 4 001002003004...          a meta sprite a line: its number, w, h (hex), its cells
-__map__ 64 30
+__map__ 64 15
 000010010...                    one line a row of the map, 3 hex digits a cell
 ```
 
-Each section starts at a line that is exactly its name. Sections left out get their defaults: the default palette, an empty sheet, no flags, an empty map of 256 x 64. Rows left out of `__gfx__` are empty. So a cart can be just a title and its code, written in any text editor.
+Each section starts at a line that is exactly its name. Sections left out get their defaults: the default palette, an empty sheet, no flags, an empty map of 256 x 64. Rows left out of `__gfx__` are empty. So a cart can be just a title and its code, written in any text editor. A cart from before 16 x 16 sprites (its first line livescript cart 1, its sprites 8 x 8) still loads: each sprite is doubled to 16 x 16, and saving makes it a version 2 cart. Its code, made for 8-pixel tiles, needs its sizes changed. On a computer, tools/lsc.py upgrade does the same conversion.
 
 ### On a computer
 
@@ -1026,8 +1028,8 @@ LiveScript is a C subset, compiled to the ESP32-S3's own machine code on the boa
 |  |  |
 | --- | --- |
 | Screen | 400 x 240 pixels, 256 colours from a palette of 0xRRGGBB colours |
-| Sprites | 1,024 of 8 x 8 pixels, in a 256 x 256 sheet; 8 flags each; 64 meta sprites of up to 16 sprites |
-| Map | up to 32,768 cells, at most 256 wide (256 x 128) |
+| Sprites | 1,024 of 16 x 16 pixels, in a 512 x 512 sheet; 8 flags each; 64 meta sprites of up to 16 sprites |
+| Map | up to 32,768 tiles of 16 x 16 pixels, at most 256 wide (256 x 128); the screen shows 25 x 15 |
 | Frame rate | 60 updates a second; draw at most once a frame |
 | Buttons | 6: the arrows, O and X |
 | Sound | none yet |

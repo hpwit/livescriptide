@@ -153,26 +153,26 @@ static void rectS(int x0, int y0, int x1, int y1, int c)
 static void sprS(int n, int x, int y, bool flip, bool opaque = false)
 {
    n &= SPRITES - 1;
-   if (x <= clx0 - 8 || x >= clx1 || y <= cly0 - 8 || y >= cly1)
+   if (x <= clx0 - SPR || x >= clx1 || y <= cly0 - SPR || y >= cly1)
       return;
-   const uint8_t *src = sheet + ((n >> 5) * 8) * SHEET + (n & 31) * 8;
-   if (x >= clx0 && x + 8 <= clx1 && y >= cly0 && y + 8 <= cly1)
+   const uint8_t *src = sheet + ((n >> 5) * SPR) * SHEET + (n & 31) * SPR;
+   if (x >= clx0 && x + SPR <= clx1 && y >= cly0 && y + SPR <= cly1)
    {
       // all inside: no test per pixel but transparency
       uint8_t *dst = scr + y * W + x;
-      for (int j = 0; j < 8; j++, src += SHEET, dst += W)
-         for (int i = 0; i < 8; i++)
+      for (int j = 0; j < SPR; j++, src += SHEET, dst += W)
+         for (int i = 0; i < SPR; i++)
          {
-            uint8_t c = src[flip ? 7 - i : i];
+            uint8_t c = src[flip ? SPR - 1 - i : i];
             if (c || opaque)
                dst[i] = c;
          }
       return;
    }
-   for (int j = 0; j < 8; j++, src += SHEET)
-      for (int i = 0; i < 8; i++)
+   for (int j = 0; j < SPR; j++, src += SHEET)
+      for (int i = 0; i < SPR; i++)
       {
-         uint8_t c = src[flip ? 7 - i : i];
+         uint8_t c = src[flip ? SPR - 1 - i : i];
          if (c || opaque)
             psetS(x + i, y + j, c);
       }
@@ -276,19 +276,19 @@ static void b_sprx(int n, int x, int y, int w, int h, int flip)
 {
    for (int j = 0; j < h; j++)
       for (int i = 0; i < w; i++)
-         sprS(n + j * 32 + (flip ? w - 1 - i : i), x - camX + i * 8, y - camY + j * 8, flip != 0);
+         sprS(n + j * 32 + (flip ? w - 1 - i : i), x - camX + i * SPR, y - camY + j * SPR, flip != 0);
 }
 static void b_map(int cx, int cy, int sx, int sy, int cw, int ch)
 {
    for (int ty = 0; ty < ch; ty++)
    {
-      int Y = sy + ty * 8 - camY;
-      if (Y <= -8 || Y >= H)
+      int Y = sy + ty * SPR - camY;
+      if (Y <= -SPR || Y >= H)
          continue;
       for (int tx = 0; tx < cw; tx++)
       {
-         int X = sx + tx * 8 - camX;
-         if (X <= -8 || X >= W)
+         int X = sx + tx * SPR - camX;
+         if (X <= -SPR || X >= W)
             continue;
          int t = mapGet(cx + tx, cy + ty);
          if (t)
@@ -316,7 +316,7 @@ static void b_msprx(int m, int x, int y, int flip)
       {
          int s = mt.cell[j * mt.w + i];
          if (s)
-            sprS(s, x - camX + (flip ? mt.w - 1 - i : i) * 8, y - camY + j * 8, flip != 0);
+            sprS(s, x - camX + (flip ? mt.w - 1 - i : i) * SPR, y - camY + j * SPR, flip != 0);
       }
 }
 static void b_mspr(int m, int x, int y) { b_msprx(m, x, y, 0); }
@@ -351,6 +351,80 @@ static int b_rnd(int n)
 }
 static void b_setpal(int i, int rgb) { setPalette(i, (uint32_t)rgb); }
 static int b_frame() { return (int)console.frames(); }
+
+// watch("NAME", value): the value shown in a box at the top right while the
+// game runs, to see what the code is doing (up to 8 names)
+struct Watch
+{
+   char name[16];
+   float v;
+};
+static Watch watches[8];
+static int nWatches = 0;
+static bool statsOn = false;
+static uint32_t fps = 0, fpsCount = 0;
+static int64_t fpsSince = 0;
+
+static void b_watch(char *name, float v)
+{
+   int k = 0;
+   while (k < nWatches && strncmp(watches[k].name, name, sizeof(watches[k].name) - 1))
+      k++;
+   if (k == nWatches)
+   {
+      if (nWatches == 8)
+         return;
+      snprintf(watches[k].name, sizeof(watches[k].name), "%s", name);
+      nWatches++;
+   }
+   watches[k].v = v;
+}
+
+// the watches and the frame time, over the frame just drawn
+static void drawOverlay(uint32_t frameUs)
+{
+   int sx0 = clx0, sy0 = cly0, sx1 = clx1, sy1 = cly1;
+   clx0 = cly0 = 0;
+   clx1 = W;
+   cly1 = H;
+   char t[48];
+   if (nWatches)
+   {
+      int w = 0;
+      for (int k = 0; k < nWatches; k++)
+      {
+         float v = watches[k].v;
+         int n = (v == (int)v) ? snprintf(t, sizeof(t), "%s %d", watches[k].name, (int)v)
+                               : snprintf(t, sizeof(t), "%s %.2f", watches[k].name, v);
+         if (n * 4 > w)
+            w = n * 4;
+      }
+      int x = W - w - 6, y = 2;
+      rectS(x - 2, y, W - 2, y + nWatches * 7 + 2, 1);
+      for (int k = 0; k < nWatches; k++)
+      {
+         float v = watches[k].v;
+         if (v == (int)v)
+            snprintf(t, sizeof(t), "%s %d", watches[k].name, (int)v);
+         else
+            snprintf(t, sizeof(t), "%s %.2f", watches[k].name, v);
+         for (char *c = t; *c; c++)
+            if (*c >= 'a' && *c <= 'z')
+               *c -= 32;
+         textS(t, x, y + 2 + k * 7, 17, 1);
+      }
+   }
+   if (statsOn)
+   {
+      snprintf(t, sizeof(t), "%u.%u MS  %u FPS", (unsigned)(frameUs / 1000), (unsigned)(frameUs / 100 % 10), (unsigned)fps);
+      rectS(0, 0, strlen(t) * 4 + 3, 8, 1);
+      textS(t, 2, 2, 22, 1);
+   }
+   clx0 = sx0;
+   cly0 = sy0;
+   clx1 = sx1;
+   cly1 = sy1;
+}
 static float b_sin(float a) { return sinf(a); }
 static float b_cos(float a) { return cosf(a); }
 static float b_atan2(float y, float x) { return atan2f(y, x); }
@@ -387,6 +461,7 @@ static const struct
     {"int", "rnd", "int", (void *)b_rnd},
     {"void", "setpal", "int,int", (void *)b_setpal},
     {"int", "frame", "", (void *)b_frame},
+    {"void", "watch", "char*,float", (void *)b_watch},
     {"float", "sin", "float", (void *)b_sin},
     {"float", "cos", "float", (void *)b_cos},
     {"float", "atan2", "float,float", (void *)b_atan2},
@@ -463,6 +538,8 @@ bool Console::loadText(const char *t, size_t len)
    memset(flagsAsLoaded, 0, sizeof(flagsAsLoaded));
    memset(metas, 0, sizeof(metas));
    int section = -1, row = 0, palN = 0;
+   int version = 2;
+   spritesDoubled = false;
    const char *codeStart = nullptr, *codeEnd = nullptr;
    const char *p = t, *end = t + len;
    while (p < end)
@@ -484,7 +561,7 @@ bool Console::loadText(const char *t, size_t len)
          {
             int w = 0, h = 0;
             sscanf(p + 7, "%d %d", &w, &h);
-            if (w < 1 || h < 1 || w * h > MAP_MAX_CELLS)
+            if (w < 1 || h < 1 || w > MAP_MAX_W || w * h > MAP_MAX_CELLS)
             {
                fail("BAD MAP SIZE", "");
                return false;
@@ -505,6 +582,8 @@ bool Console::loadText(const char *t, size_t len)
       }
       else if (section < 0)
       {
+         if (n >= 17 && memcmp(p, "livescript cart 1", 17) == 0)
+            version = 1;
          if (n > 6 && memcmp(p, "title ", 6) == 0)
          {
             size_t m = n - 6;
@@ -600,8 +679,38 @@ bool Console::loadText(const char *t, size_t len)
       }
       memset(mapAsLoaded, 0, mapW * mapH * 2);
    }
+   if (version == 1 && !doubleSprites())
+   {
+      fail("NO MEMORY TO CONVERT THE SPRITES", "");
+      return false;
+   }
    resetCartState();
    errorText[0] = 0;
+   return true;
+}
+
+// A version 1 cart has 8x8 sprites, its __gfx__ a 256x256 sheet (read into
+// the top left of this one): each sprite n is drawn again 2x as the 16x16
+// sprite n, so its map, flags and meta sprites keep their art.
+bool Console::doubleSprites()
+{
+   const int OLD = 256, OS = 8;
+   uint8_t *old = (uint8_t *)bigAlloc(OLD * OLD, false);
+   if (!old)
+      return false;
+   for (int y = 0; y < OLD; y++)
+      memcpy(old + y * OLD, sheet + y * SHEET, OLD);
+   memset(sheet, 0, SHEET * SHEET);
+   for (int n = 0; n < SPRITES; n++)
+   {
+      const uint8_t *src = old + (n >> 5) * OS * OLD + (n & 31) * OS;
+      uint8_t *dst = sheet + (n >> 5) * SPR * SHEET + (n & 31) * SPR;
+      for (int y = 0; y < SPR; y++)
+         for (int x = 0; x < SPR; x++)
+            dst[y * SHEET + x] = src[(y / 2) * OLD + x / 2];
+   }
+   free(old);
+   spritesDoubled = true;
    return true;
 }
 
@@ -707,7 +816,7 @@ size_t Console::writeText(Print &out)
 {
    size_t n = 0;
    char line[SHEET * 3 * 2 + 4];
-   n += out.print("livescript cart 1\n");
+   n += out.print("livescript cart 2\n");
    if (cartTitle[0])
    {
       n += out.print("title ");
@@ -820,7 +929,7 @@ size_t Console::writeText(Print &out)
    for (int y = 0; y < mrows; y++)
    {
       int k = 0;
-      int cells = mapW < SHEET ? mapW : SHEET;
+      int cells = mapW < MAP_MAX_W ? mapW : MAP_MAX_W;
       while (cells > 0 && mapAsLoaded[y * mapW + cells - 1] == 0)
          cells--;
       for (int x = 0; x < cells; x++)
@@ -870,7 +979,7 @@ public:
    }
 };
 
-size_t Console::writePng(Print &out, const uint8_t *picture, const uint32_t *palette)
+size_t Console::writePng(Print &out, const uint8_t *picture, const uint32_t *palette, bool withCart)
 {
    const uint8_t *pix = picture ? picture : scr;
    const uint32_t *pl = palette ? palette : pal24;
@@ -942,6 +1051,7 @@ size_t Console::writePng(Print &out, const uint8_t *picture, const uint32_t *pal
       c.put32(b << 16 | a);
       n += c.end();
    }
+   if (withCart)
    {
       BufferPrint count;
       writeText(count);
@@ -1121,6 +1231,7 @@ bool Console::launch()
    resetCartState();
    memset(scr, 0, W * H);
    frameCount = 0;
+   nWatches = 0;
    btnBits = btnpBits = 0;
    latchBits = 0;
    errorText[0] = 0;
@@ -1191,6 +1302,9 @@ void Console::bindBuiltins()
    bound = true;
 }
 
+void Console::showStats(bool on) { statsOn = on; }
+bool Console::statsShown() const { return statsOn; }
+
 bool Console::restart() { return compiledBin ? startCompiled(compiledBin, compiledSize) : start(); }
 
 void Console::press(int b)
@@ -1253,6 +1367,15 @@ bool Console::tick()
    if (!draw())
       return false;
    lastFrameUs = (uint32_t)(esp_timer_get_time() - t0);
+   fpsCount++;
+   if (now - fpsSince >= 1000000)
+   {
+      fps = fpsCount;
+      fpsCount = 0;
+      fpsSince = now;
+   }
+   if (nWatches || statsOn)
+      drawOverlay(lastFrameUs);
    present();
    return true;
 }
@@ -1295,7 +1418,7 @@ void Console::setTitle(const char *t)
 
 bool Console::resizeMap(int w, int h)
 {
-   if (w < 1 || h < 1 || w > SHEET || w * h > MAP_MAX_CELLS)
+   if (w < 1 || h < 1 || w > MAP_MAX_W || w * h > MAP_MAX_CELLS)
       return false;
    uint16_t *m = (uint16_t *)bigAlloc(w * h * 2, false);
    uint16_t *ml = (uint16_t *)bigAlloc(w * h * 2, false);
