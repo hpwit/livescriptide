@@ -1408,7 +1408,7 @@ void codeView()
    hit(17, 10, W - 1, 231, codeDown, codeMove);
    char left[64];
    snprintf(left, sizeof(left), "LINE %d/%d  COL %d  %d BYTES", cl + 1, nLines, col + 1, len);
-   if (errLine && errHint && millis() >= msgUntil && promptKind == P_NONE)
+   if (errLine && errHint && promptKind == P_NONE)
    {
       uFill(0, 224, W - 1, 231, 8);
       uText("HINT:", 3, 226, 11);
@@ -3835,6 +3835,7 @@ struct CartEntry
 };
 CartEntry *carts = nullptr;
 int nCarts = 0, cartSel = 0, cartPage = 0;
+#define CARTS_PAGE 8   // a page of the CARTS tab: 8 carts, the ninth cell has the buttons
 uint32_t deleteArmed = 0, dropArmed = 0;
 
 uint8_t nearestDefault(uint32_t rgb)
@@ -4137,9 +4138,9 @@ void cartRunHit(int, int, int) { openCart(true); }
 void cartDeleteHit(int, int, int) { deleteCart(); }
 void cartPageHit(int, int, int d)
 {
-   int pages = (nCarts + 8) / 9;
+   int pages = (nCarts + CARTS_PAGE - 1) / CARTS_PAGE;
    cartPage = (cartPage + d + (pages ? pages : 1)) % (pages ? pages : 1);
-   cartSel = cartPage * 9;
+   cartSel = cartPage * CARTS_PAGE;
 }
 
 void cartsView()
@@ -4155,10 +4156,10 @@ void cartsView()
    }
    if (!nCarts)
       uText("NO CARTS YET: NEW NAME IN THE SHELL", 130, 110, 5);
-   cartPage = cartSel / 9;
-   for (int i = 0; i < 9; i++)
+   cartPage = cartSel / CARTS_PAGE;
+   for (int i = 0; i < CARTS_PAGE; i++)
    {
-      int k = cartPage * 9 + i;
+      int k = cartPage * CARTS_PAGE + i;
       if (k >= nCarts)
          break;
       CartEntry &e = carts[k];
@@ -4188,17 +4189,20 @@ void cartsView()
          uText("OPEN", x + TW - 15, y + TH + 2, on ? 1 : 21);
       hit(x - 3, y - 3, x + TW + 2, y + TH + 10, cartHit, nullptr, nullptr, k);
    }
-   int pages = (nCarts + 8) / 9;
-   button(14, 222, 30, "OPEN", false, cartOpenHit);
-   button(48, 222, 30, "RUN", false, cartRunHit);
-   button(82, 222, 34, "DELETE", false, cartDeleteHit);
+   // the ninth cell: the buttons (a row of them under the grid would cover
+   // the names of the last row)
+   int pages = (nCarts + CARTS_PAGE - 1) / CARTS_PAGE;
+   int bx = 14 + 2 * 130, by = 16 + 2 * 70;
+   button(bx, by + 6, 30, "OPEN", false, cartOpenHit);
+   button(bx + 36, by + 6, 30, "RUN", false, cartRunHit);
+   button(bx, by + 24, 66, "DELETE", false, cartDeleteHit);
    if (pages > 1)
    {
-      button(300, 222, 12, "<", false, cartPageHit, -1);
+      button(bx, by + 46, 12, "<", false, cartPageHit, -1);
       char t[24];
       snprintf(t, sizeof(t), "%d/%d", cartPage + 1, pages);
-      uText(t, 318, 224, 5);
-      button(340, 222, 12, ">", false, cartPageHit, 1);
+      uText(t, bx + 22, by + 48, 5);
+      button(bx + 54, by + 46, 12, ">", false, cartPageHit, 1);
    }
    char left[64];
    snprintf(left, sizeof(left), "%d CARTS", nCarts);
