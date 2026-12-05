@@ -79,6 +79,11 @@ public:
 
    bool playing() const;
 
+   // For videos and documentation, from the serial remote: on, a paused cart
+   // shows its frame without the PAUSED box, so that N + a screenshot give
+   // the cart's frames one after the other.
+   void setCapture(bool on);
+
    // How the board shows the 400x240 screen: scale 1 (a window at 1:1 in the
    // middle of a bigger panel) or 2 (the screen doubled). The sketch gives a
    // function that switches its panel, before begin(); the shell's "screen 1"

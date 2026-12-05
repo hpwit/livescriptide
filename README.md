@@ -10,6 +10,13 @@ Xtensa Box was called LiveScript Console: the Arduino library and its files
 keep that name for now (`LiveScriptConsole.h`, `LiveScriptIDE.h`, the
 `lsc::` namespace), and carts are still `.lsc` and `.lsc.png` files.
 
+[<img src="https://img.youtube.com/vi/W1ikvr8Ojo4/hqdefault.jpg" width="480" alt="Video: an animation from scratch on Xtensa Box">](https://youtu.be/W1ikvr8Ojo4)
+
+**[Watch: an animation from scratch](https://youtu.be/W1ikvr8Ojo4)** (1 min 44 s), recorded on the
+board's screen: a sprite drawn pixel by pixel, the code typed in three steps
+and run, the cart saved and exported as a `.lsc.png` picture, then loaded
+back from it.
+
 - **Screen:** 400x240 pixels, one byte a pixel, 256 colours from a palette
   the cart can change.
 - **Sprites:** a 512x512 sprite sheet (1,024 sprites of 16x16, colour 0

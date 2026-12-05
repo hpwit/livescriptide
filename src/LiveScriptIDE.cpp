@@ -3611,6 +3611,7 @@ void presentIde()
 // ======================================================================
 bool isPlaying = false;
 bool paused = false, stepOne = false;   // P and N while playing
+bool capturing = false;   // setCapture(): no PAUSED box on a paused frame
 uint8_t *bin = nullptr;
 uint32_t binSize = 0, binKey = 0;
 bool haveBin = false;
@@ -4722,6 +4723,11 @@ bool Ide::begin(PresentFunction present, fs::FS *fs, const char *folder, const c
    return true;
 }
 
+void Ide::setCapture(bool on)
+{
+   capturing = on;
+}
+
 void Ide::key(uint8_t code, char ch, uint8_t mods, bool down)
 {
    if (!keyQueue)
@@ -4821,10 +4827,13 @@ void Ide::loop()
       }
       if (!banner)
       {
-         gfx::noClip();
-         gfx::rectfill(160, 112, 239, 126, 1);
-         gfx::rect(160, 112, 239, 126, 7);
-         gfx::text("PAUSED  N: A FRAME", 164, 117, 17);
+         if (!capturing)
+         {
+            gfx::noClip();
+            gfx::rectfill(160, 112, 239, 126, 1);
+            gfx::rect(160, 112, 239, 126, 7);
+            gfx::text("PAUSED  N: A FRAME", 164, 117, 17);
+         }
          console.present();
          banner = true;
       }

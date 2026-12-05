@@ -29,6 +29,10 @@
 //   shot          prints the screen as a PNG in base64, between
 //                 "BEGIN shot.lsc.png" and "END" (tools/selftest.py saves it)
 //   shotcart      the same with the cart inside: a .lsc.png
+//   raw           the screen quickly, between "BEGIN RAW" and "END" in
+//                 base64: the 256 colours (3 bytes each, R G B), then the
+//                 400x240 pixels as pairs (count 1-255, colour index)
+//   capture 1|0   a paused cart without the PAUSED box (N + raw: frames)
 //
 // Needs the modified LovyanGFX Bus_RGB driver and ESP32_USB_Host_HID with the
 // release hook, as the asmparser2 MaTouch games, and in its keyboard.h the
@@ -247,6 +251,31 @@ static void serialRemote()
          sscanf(line + 2, "%d %d", &tapX, &tapY);
          tapFrames = 3;
       }
+      else if (!strcmp(line, "raw"))
+      {
+         ::printf("BEGIN RAW\n");
+         Base64Print b;
+         const uint32_t *pal = ide.playing() ? console.palette24() : console.data().pal;
+         for (int i = 0; i < 256; i++)
+         {
+            uint8_t c[3] = {(uint8_t)(pal[i] >> 16), (uint8_t)(pal[i] >> 8), (uint8_t)pal[i]};
+            b.write(c, 3);
+         }
+         const uint8_t *p = console.screen();
+         for (int i = 0; i < 400 * 240;)
+         {
+            uint8_t v = p[i], n = 1;
+            while (i + n < 400 * 240 && n < 255 && p[i + n] == v)
+               n++;
+            uint8_t pair[2] = {n, v};
+            b.write(pair, 2);
+            i += n;
+         }
+         b.flush();
+         ::printf("END\n");
+      }
+      else if (!strncmp(line, "capture ", 8))
+         ide.setCapture(line[8] == '1');
       else if (!strcmp(line, "shot") || !strcmp(line, "shotcart"))
       {
          ::printf("BEGIN shot.lsc.png\n");
