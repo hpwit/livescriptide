@@ -8,7 +8,7 @@ Every step's cart is also in the repository's `carts/` folder: `step1.lsc` to `s
 
 ## Before you start
 
-You need a MaTouch 7" with the **MatouchIDE** sketch from [livescriptide](https://github.com/hpwit/livescriptide) on it, and a USB keyboard in its keyboard socket. The board compiles your code itself: no computer is needed once the sketch is flashed.
+You need a MaTouch 7" with the **MatouchIDE** sketch from [Xtensa Box](https://github.com/hpwit/xtensabox) on it, and a USB keyboard in its keyboard socket. The board compiles your code itself: no computer is needed once the sketch is flashed.
 
 **Flashing the sketch** (once): open `examples/MatouchIDE` in the Arduino IDE, choose *ESP32S3 Dev Module*, PSRAM *OPI PSRAM*, Flash Size *16MB*, Partition Scheme *16M Flash (3MB APP/9.9MB FATFS)*, and upload. It needs ESPLiveScript2, the modified LovyanGFX and ESP32\_USB\_Host\_HID (see the README).
 

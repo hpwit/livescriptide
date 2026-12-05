@@ -3104,7 +3104,7 @@ void titleCard()
    int s = strlen(t) * 16 <= W - 20 ? 4 : 2;
    text(t, (W - (int)strlen(t) * 4 * s) / 2 + 2, 100 + 2, 2, s);
    text(t, (W - (int)strlen(t) * 4 * s) / 2, 100, 7, s);
-   text("LIVESCRIPT CONSOLE", (W - 18 * 4) / 2, 150, 5);
+   text("XTENSA BOX", (W - 10 * 4) / 2, 150, 5);
 }
 
 bool saveCart(const char *name, bool png)
@@ -4625,7 +4625,7 @@ bool Ide::begin(PresentFunction present, fs::FS *fs, const char *folder, const c
       return false;
    buf[0] = 0;
    reindex();
-   say(17, "LIVESCRIPT CONSOLE 0.1");
+   say(17, "XTENSA BOX 0.1");
    say(5, "400X240  256 COLOURS  ESP32-S3");
    say(5, "type help for the commands");
    say(5, "");

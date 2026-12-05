@@ -1,8 +1,14 @@
-# LiveScript Console
+# Xtensa Box
 
-A small fantasy console for the ESP32-S3. Games are written in LiveScript and
-compiled to Xtensa machine code on the board by
-[ESPLiveScript2](https://github.com/hpwit/new-parser) (asmparser2).
+A small fantasy console for the ESP32-S3: a box of games you write, edit and
+play on the board itself. Games are written in LiveScript and compiled to
+Xtensa machine code on the board by
+[ESPLiveScript2](https://github.com/hpwit/new-parser) (asmparser2), hence the
+name.
+
+Xtensa Box was called LiveScript Console: the Arduino library and its files
+keep that name for now (`LiveScriptConsole.h`, `LiveScriptIDE.h`, the
+`lsc::` namespace), and carts are still `.lsc` and `.lsc.png` files.
 
 - **Screen:** 400x240 pixels, one byte a pixel, 256 colours from a palette
   the cart can change.

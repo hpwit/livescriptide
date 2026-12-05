@@ -1,4 +1,4 @@
-// LiveScript Console carts over Wi-Fi: a page served by the board that lists
+// Xtensa Box carts over Wi-Fi: a page served by the board that lists
 // the carts with their pictures, downloads and deletes them, and takes new
 // ones (.lsc or .lsc.png) from the browser.
 //
@@ -94,13 +94,13 @@ private:
    void page()
    {
       String h = F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-                   "<title>LiveScript carts</title><style>"
+                   "<title>Xtensa Box carts</title><style>"
                    "body{font:15px system-ui;margin:16px;background:#14121d;color:#dcd8e6}"
                    "h1{font-size:20px}a{color:#8ea6ff}.c{display:inline-block;width:220px;margin:8px;vertical-align:top}"
                    ".c img{width:200px;image-rendering:pixelated;border:1px solid #4a4659;background:#2b2838;height:120px}"
                    "button{background:#2b2838;color:#dcd8e6;border:1px solid #4a4659;padding:4px 10px;border-radius:4px}"
                    "form{display:inline}.up{margin:16px 0;padding:12px;border:1px dashed #4a4659}</style>"
-                   "<h1>LiveScript Console: carts</h1>"
+                   "<h1>Xtensa Box: carts</h1>"
                    "<div class=up><form method=post action=/upload enctype=multipart/form-data>"
                    "Send carts (.lsc, .lsc.png): <input type=file name=f multiple accept='.lsc,.png'> "
                    "<button>Send</button></form></div>");
